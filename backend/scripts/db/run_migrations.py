@@ -3,7 +3,8 @@ import os
 import sys
 
 # Ensure we're in the backend directory
-os.chdir(os.path.dirname(os.path.abspath(__file__)))
+BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+os.chdir(BACKEND_DIR)
 
 # Load .env file so DATABASE_URL is available
 from dotenv import load_dotenv

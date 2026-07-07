@@ -153,10 +153,10 @@ The project includes a generalized seed script to populate the database with pla
 
 ```bash
 # Seed Cairo places
-python seed_places.py cairo
+python scripts/db/seed_places.py cairo
 
 # Seed Alexandria places
-python seed_places.py alexandria
+python scripts/db/seed_places.py alexandria
 ```
 
 This populates the `places` table with real POIs (restaurants, attractions, hotels) including Bayesian popularity scores and pre-generated embeddings.
@@ -386,7 +386,7 @@ backend/
 ├── ai_engine/         # LangGraph AI pipeline (agents, graph, profiling, tools)
 ├── alembic/           # Database migrations
 ├── tests/             # Unit, integration, and e2e tests
-├── seed_places.py     # City-agnostic POI seeding script
+├── scripts/           # Development, database, and maintenance tools
 ├── docs/              # Architecture slides
 ├── pyproject.toml     # Python dependencies
 └── .env               # Environment variables (not in Git)

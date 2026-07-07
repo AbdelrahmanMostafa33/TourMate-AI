@@ -7,7 +7,7 @@ import '../../../../core/theme/design_tokens.dart';
 import '../../../../core/network/service_locator.dart';
 import '../../../bookings/data/repository/booking_repository.dart';
 import '../../data/datasource/payment_service.dart';
-import '../cubit/booking_payment_cubit.dart';
+import '../../logic/booking_payment_cubit.dart';
 
 /// Full-screen page for processing a booking payment via Stripe Payment Sheet.
 ///

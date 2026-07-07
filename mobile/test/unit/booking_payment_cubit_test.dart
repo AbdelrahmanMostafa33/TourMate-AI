@@ -3,7 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tourmate/features/bookings/data/repository/booking_repository.dart';
 import 'package:tourmate/features/bookings/data/models/booking_models.dart';
 import 'package:tourmate/features/payments/data/datasource/payment_service.dart';
-import 'package:tourmate/features/payments/presentation/cubit/booking_payment_cubit.dart';
+import 'package:tourmate/features/payments/logic/booking_payment_cubit.dart';
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 

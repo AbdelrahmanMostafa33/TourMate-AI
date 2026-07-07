@@ -346,8 +346,8 @@ LANGCHAIN_PROJECT=tourmate-ai
 createdb tourmate
 
 # 6. Seed place data (optional)
-python seed_places.py cairo
-python seed_places.py alexandria
+python scripts/db/seed_places.py cairo
+python scripts/db/seed_places.py alexandria
 
 # 7. Run the server
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
@@ -493,7 +493,7 @@ TourMate-AI/
 │   │   ├── integration/                  # Integration tests (20+)
 │   │   └── e2e/                          # End-to-end tests
 │   │
-│   ├── seed_places.py                    # City-agnostic POI seed script│   └── docs/                             # Architecture slides (mermaid diagrams)│├── data/                                 # 🌍 Curated place data (Cairo, Alexandria, etc.)├── docs/                                 # 📐 Architecture diagrams & setup guides└── mobile/                               # 🎨 Flutter App
+│   ├── scripts/                          # Development, database, and maintenance tools│   └── docs/                             # Architecture slides (mermaid diagrams)│├── data/                                 # 🌍 Curated place data (Cairo, Alexandria, etc.)├── docs/                                 # 📐 Architecture diagrams & setup guides└── mobile/                               # 🎨 Flutter App
     └── lib/
         ├── app/                          # App config + routing + theme
         ├── core/                         # Network, errors, layout, design tokens

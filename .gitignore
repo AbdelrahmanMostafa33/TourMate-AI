@@ -31,3 +31,11 @@ firebase-credentials.json
 ~WRL*.tmp
 **/errors/errors-*.log
 .kotlin/
+# Local test and runtime artifacts
+.coverage
+coverage.xml
+htmlcov/
+.pytest_cache/
+*.log
+*.db
+*.sqlite3

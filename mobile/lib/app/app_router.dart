@@ -5,7 +5,7 @@ import '../features/auth/presentation/screens/signup_screen.dart';
 import '../features/auth/presentation/screens/profile_screen.dart';
 import '../features/chat/presentation/screens/chat_screen.dart';
 import '../features/places/presentation/screens/place_detail_screen.dart';
-import '../features/splash/splash_screen.dart';
+import '../features/splash/presentation/screens/splash_screen.dart';
 import '../features/trips/presentation/screens/create_trip_screen.dart';
 import '../features/trips/presentation/screens/trip_detail_screen.dart';
 import '../features/trips/presentation/screens/trips_screen.dart';

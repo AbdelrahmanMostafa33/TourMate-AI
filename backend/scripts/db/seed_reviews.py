@@ -1,8 +1,8 @@
 """Seed the database with reviews for any city from the JSON data file.
 
 Usage (from backend/):
-    python seed_reviews.py cairo
-    python seed_reviews.py alexandria
+    python scripts/db/seed_reviews.py cairo
+    python scripts/db/seed_reviews.py alexandria
 
 The script reads data/{city}/{city}_reviews.json and inserts
 review records into the database.
@@ -18,7 +18,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-BACKEND_DIR = Path(__file__).resolve().parent
+BACKEND_DIR = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(BACKEND_DIR))
 
 # Load .env so DATABASE_URL can come from there (each developer uses their own)
@@ -166,9 +166,9 @@ def seed(city: str) -> None:
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: python seed_reviews.py <city>")
-        print("Example: python seed_reviews.py cairo")
-        print("         python seed_reviews.py alexandria")
+        print("Usage: python scripts/db/seed_reviews.py <city>")
+        print("Example: python scripts/db/seed_reviews.py cairo")
+        print("         python scripts/db/seed_reviews.py alexandria")
         sys.exit(1)
 
     city = sys.argv[1].lower().strip()

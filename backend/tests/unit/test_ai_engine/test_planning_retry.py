@@ -14,11 +14,6 @@ This test validates:
 4. The duration_days value validation catches wrong duration values
 """
 
-import json
-import sys
-import os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "."))
-
 from unittest.mock import patch, MagicMock, AsyncMock
 import pytest
 
@@ -281,36 +276,3 @@ async def test_retry_prompt_structure():
     
     print(f"\n  [PASS] Retry prompt structure verified: headers OK, candidates OK, count OK")
     print(f"  [PASS] Error text appears only once (no duplication)")
-
-
-if __name__ == "__main__":
-    print("=" * 70)
-    print("  End-to-End Day-Count Retry Test")
-    print("  Simulating: 'Cairo for 2 days' with image interests")
-    print("=" * 70)
-    print()
-    
-    # Run tests manually
-    import asyncio
-    
-    # Test 1: Retry prompt structure
-    print("Test 1: Retry prompt structure")
-    print("-" * 40)
-    asyncio.run(test_retry_prompt_structure())
-    print()
-    
-    # Test 2: duration_days value validation
-    print("Test 2: duration_days value validation")
-    print("-" * 40)
-    asyncio.run(test_duration_days_value_validation())
-    print()
-    
-    # Test 3: Full retry flow (main test)
-    print("Test 3: Full retry flow - 1 day → retry → 2 days")
-    print("-" * 40)
-    asyncio.run(test_day_count_retry_rebuilds_full_prompt())
-    print()
-    
-    print("=" * 70)
-    print("  ALL 3 TESTS PASSED")
-    print("=" * 70)

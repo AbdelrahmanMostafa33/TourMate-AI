@@ -11,3 +11,24 @@ windows/
 # Build artifacts
 build/
 .dart_tool/
+# Flutter and Dart generated files
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub/
+coverage/
+
+# Android local configuration
+/android/local.properties
+/android/key.properties
+
+# iOS generated files
+/ios/Flutter/Generated.xcconfig
+/ios/Flutter/ephemeral/
+/ios/Flutter/flutter_export_environment.sh
+/ios/Flutter/.last_build_id
+/ios/ServiceDefinitions.json
+/ios/Pods/
+/ios/.symlinks/
+/ios/Runner/GeneratedPluginRegistrant.*
+**/xcuserdata/

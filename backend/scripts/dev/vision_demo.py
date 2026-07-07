@@ -2,9 +2,9 @@
 Interactive Vision Demo for TourMate AI — analyse travel images from the terminal.
 
 Usage:
-    python vision_demo.py                          # Download + analyse a sample beach photo
-    python vision_demo.py path/to/photo.jpg        # Analyse your own image
-    python vision_demo.py --url <image_url>        # Download + analyse from URL
+    python scripts/dev/vision_demo.py                          # Download + analyse a sample beach photo
+    python scripts/dev/vision_demo.py path/to/photo.jpg        # Analyse your own image
+    python scripts/dev/vision_demo.py --url <image_url>        # Download + analyse from URL
 
 The script sends the image to Gemini 2.5 Flash via ``invoke_with_fallback``
 (key rotation, rate-limit backoff) and prints structured travel preferences.
@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Optional
 
 # Add current directory to path
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), ".")))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from dotenv import load_dotenv
 load_dotenv()

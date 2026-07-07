@@ -1,7 +1,7 @@
 """Interactive Chat Loop for TourMate AI Pipeline
 
 Usage:
-    python chat.py
+    python scripts/dev/chat.py
 Commands:
     /quit, /exit   — Exit the chat
     /reset          — Start a new conversation (new session)
@@ -21,7 +21,7 @@ import sys
 from datetime import datetime, timezone
 
 # Add the current directory to sys.path to allow imports from ai_engine
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), ".")))
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
 # Load .env BEFORE any ai_engine imports so LangSmith env vars are available
 # when @traced decorators are applied at import time.

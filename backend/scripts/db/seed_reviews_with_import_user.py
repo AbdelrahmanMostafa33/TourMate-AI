@@ -5,7 +5,7 @@ Creates the user if they don't exist, then inserts all reviews from all
 IDs to this single user.
 
 Usage:
-    python seed_reviews_with_import_user.py
+    python scripts/db/seed_reviews_with_import_user.py
 """
 
 import json
@@ -16,7 +16,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-BACKEND_DIR = Path(__file__).resolve().parent
+BACKEND_DIR = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(BACKEND_DIR))
 
 load_dotenv(BACKEND_DIR / ".env")

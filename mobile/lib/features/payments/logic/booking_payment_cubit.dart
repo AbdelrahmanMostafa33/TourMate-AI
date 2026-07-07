@@ -1,8 +1,8 @@
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:equatable/equatable.dart';
 
-import '../../../bookings/data/repository/booking_repository.dart';
-import '../../data/datasource/payment_service.dart';
+import '../../bookings/data/repository/booking_repository.dart';
+import '../data/datasource/payment_service.dart';
 
 // ── Events ─────────────────────────────────────────────────────────────────
 

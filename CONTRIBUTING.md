@@ -62,7 +62,7 @@ cd backend
 alembic upgrade head
 
 # 6. Seed place data (optional)
-python seed_places.py cairo
+python scripts/db/seed_places.py cairo
 
 # 7. Start the development server
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
@@ -245,7 +245,7 @@ flutter test --coverage
 **Backend:**
 - Test files follow the pattern `test_<module_name>.py`
 - Async tests should use `async def` with pytest-asyncio (auto-enabled)
-- Use fixtures from `backend/tests/conftest.py` for shared setup (test DB, test client, auth headers)
+- Use fixtures from the nearest test `conftest.py`; integration database fixtures live in `backend/tests/integration/conftest.py`, while AI-engine factories live in `backend/tests/unit/test_ai_engine/conftest.py`.
 - Mock external services (Amadeus, Stripe, Gemini, Groq) in unit tests
 
 **Mobile:**

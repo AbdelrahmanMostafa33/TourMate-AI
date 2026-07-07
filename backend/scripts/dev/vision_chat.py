@@ -6,9 +6,9 @@ uploaded images affect the conversation flow, slot filling, and itinerary
 generation.
 
 Usage:
-    python vision_chat.py                                   # No image
-    python vision_chat.py --image path/to/photo.jpg         # Start with image
-    python vision_chat.py -i path/to/photo.jpg              # Short form
+    python scripts/dev/vision_chat.py                                   # No image
+    python scripts/dev/vision_chat.py --image path/to/photo.jpg         # Start with image
+    python scripts/dev/vision_chat.py -i path/to/photo.jpg              # Short form
 
 In-chat commands:
     /image <path>          — Load and analyse an image
@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import Optional
 
 # Add the current directory to sys.path to allow imports from ai_engine
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), ".")))
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
 # Load .env BEFORE any ai_engine imports so LangSmith env vars are available
 from dotenv import load_dotenv
@@ -826,9 +826,9 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  python vision_chat.py
-  python vision_chat.py --image my_photo.jpg
-  python vision_chat.py -i ~/Pictures/beach.jpg
+  python scripts/dev/vision_chat.py
+  python scripts/dev/vision_chat.py --image my_photo.jpg
+  python scripts/dev/vision_chat.py -i ~/Pictures/beach.jpg
         """
     )
     parser.add_argument(
