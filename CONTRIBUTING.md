@@ -55,7 +55,7 @@ pip install -e '.[dev]'
 cd backend
 
 # 4. Set up environment variables
-#    See docs/SETUPS/BACKEND_SETUP.md for full instructions
+#    See docs/setup/BACKEND_SETUP.md for full instructions
 #    Copy .env.example or create .env with required keys
 
 # 5. Run database migrations
@@ -68,7 +68,7 @@ python scripts/db/seed_places.py cairo
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-> 📖 For the complete step-by-step backend setup guide (PostgreSQL, Redis, Firebase, .env), see **[docs/SETUPS/BACKEND_SETUP.md](docs/SETUPS/BACKEND_SETUP.md)**.
+> 📖 For the complete step-by-step backend setup guide (PostgreSQL, Redis, Firebase, .env), see **[docs/setup/BACKEND_SETUP.md](docs/setup/BACKEND_SETUP.md)**.
 
 ### Mobile (Flutter)
 
@@ -91,13 +91,15 @@ dart run build_runner build --delete-conflicting-outputs
 flutter run
 ```
 
-> 📖 For the complete step-by-step mobile setup guide (Flutter SDK, Android Studio, emulator), see **[docs/SETUPS/MOBILE_SETUP.md](docs/SETUPS/MOBILE_SETUP.md)**.
+> 📖 For the complete step-by-step mobile setup guide (Flutter SDK, Android Studio, emulator), see **[docs/setup/MOBILE_SETUP.md](docs/setup/MOBILE_SETUP.md)**.
 
 ---
 
 ## 🎨 Coding Standards
 
 ### Python (Backend)
+
+Follow the layer boundaries and module naming rules in [Project Structure and Naming](docs/architecture/project-structure.md).
 
 The backend uses **ruff** for linting and formatting.
 
@@ -161,9 +163,9 @@ flutter analyze
   ```
   feature/
   ├── data/
-  │   ├── datasource/    # Remote/local data sources
+  │   ├── datasources/    # Remote/local data sources
   │   ├── models/        # Freezed data models
-  │   └── repository/    # Repository pattern
+  │   └── repositories/    # Repository pattern
   ├── logic/
   │   ├── feature_cubit.dart
   │   └── feature_state.dart  # Freezed union types
@@ -213,7 +215,8 @@ pytest --cov=app --cov=ai_engine
 | Category | Location | Count | Purpose |
 |----------|----------|-------|---------|
 | AI Engine Unit | `tests/unit/test_ai_engine/` | 27 | Individual agent and service tests |
-| AI Services Unit | `tests/unit/test_services/` | — | Service layer (Amadeus, booking, auth) |
+| Application Services | `tests/unit/test_services/` | n/a | Booking, auth, profile, and other workflows |
+| External Clients | `tests/unit/test_external/` | n/a | Third-party provider wrappers |
 | API Routes | `tests/unit/test_routes/` | — | FastAPI endpoint tests |
 | Integration | `tests/integration/` | 25 | Full pipeline, end-to-end feature flows |
 | E2E | `tests/e2e/` | — | Complete user journey scenarios |

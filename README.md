@@ -8,7 +8,7 @@
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.100+-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
 [![Flutter](https://img.shields.io/badge/Flutter-3.x-02569B?style=for-the-badge&logo=flutter&logoColor=white)](https://flutter.dev)
 [![LangGraph](https://img.shields.io/badge/LangGraph-Multi_Agent-FF6F00?style=for-the-badge)](https://github.com/langchain-ai/langgraph)
-[![Gemini](https://img.shields.io/badge/Gemini-2.5_Flash-4285F4?style=for-the-badge&logo=google&logoColor=white)](https://ai.google.dev)
+[![Gemini](https://img.shields.io/badge/Gemini-3.8_Flash-4285F4?style=for-the-badge&logo=google&logoColor=white)](https://ai.google.dev)
 [![Groq](https://img.shields.io/badge/Groq-Llama_3.3_70B-000000?style=for-the-badge)](https://groq.com)
 [![Firebase](https://img.shields.io/badge/Firebase-Auth-FFCA28?style=for-the-badge&logo=firebase&logoColor=black)](https://firebase.google.com)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Async-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)](https://www.postgresql.org)
@@ -167,6 +167,8 @@ Instead of browsing generic travel guides, users simply **chat** with TourMate �
 ---
 
 ## 🏗️ Architecture
+
+See [Project Structure and Naming](docs/architecture/project-structure.md) for the code layout and naming rules.
 
 ```
 ┌──────────────────────────────────────────────────────────────────┐
@@ -373,7 +375,7 @@ dart run build_runner build --delete-conflicting-outputs
 flutter run
 ```
 
-See [SETUPS/BACKEND_SETUP.md](docs/SETUPS/BACKEND_SETUP.md) and [SETUPS/MOBILE_SETUP.md](docs/SETUPS/MOBILE_SETUP.md) for detailed setup guides.
+See [Backend setup](docs/setup/BACKEND_SETUP.md) and [Mobile setup](docs/setup/MOBILE_SETUP.md) for detailed setup guides.
 
 ---
 
@@ -448,7 +450,7 @@ TourMate-AI/
 │   │   └── __init__.py
 │   │
 │   ├── app/                              # ⚙️ Backend Layer (FastAPI)
-│   │   ├── api/v1/routes/                # 15 route handlers
+│   │   ├── api/v1/routes/                # 14 route handlers
 │   │   │   ├── auth.py                   # Firebase registration & login
 │   │   │   ├── users.py                  # User profile endpoints
 │   │   │   ├── trips.py                  # Trip CRUD + status management
@@ -461,26 +463,25 @@ TourMate-AI/
 │   │   │   ├── flights.py                # Amadeus flight search + booking
 │   │   │   ├── itinerary.py              # Itinerary retrieval
 │   │   │   ├── feedback.py               # User feedback CRUD
-│   │   │   ├── admin.py                  # Placeholder (empty — no admin routes yet)│   │   │   ├── webhooks.py               # Stripe webhook processing
+│   │   │   ├── webhooks.py               # Stripe webhook processing
 │   │   │   └── health.py                 # Health check
 │   │   ├── core/                         # Config, database, security
 │   │   ├── external/                     # External API clients
-│   │   │   ├── llm_client.py             # Legacy LLM client wrapper
-│   │   │   └── osrm_client.py            # OSRM routing/distance matrix
+│   │   │   ├── amadeus_client.py             # Amadeus flight provider wrapper
+│   │   │   ├── llm_client.py                 # Compatibility LLM client wrapper
+│   │   │   └── osrm_client.py                # OSRM routing/distance matrix
 │   │   ├── models/                       # SQLAlchemy ORM models (users, profiles, trips,
 │   │   │                                 #   itineraries, places, reviews, bookings, payments,
 │   │   │                                 #   receipts, images, chat, feedback)
 │   │   ├── schemas/                      # Pydantic request/response models
 │   │   ├── services/                     # Business logic layer
-│   │   │   ├── auth_service.py           # Authentication logic
-│   │   │   ├── booking_service.py        # Booking + Stripe payment flow
-│   │   │   ├── chat_service.py           # Chat/conversation DB operations
-│   │   │   ├── flight_service.py         # Amadeus flight search + booking
-│   │   │   ├── itinerary_service.py      # Itinerary stop creation
-│   │   │   ├── places_service.py         # Place search & exploration
-│   │   │   ├── profile_service.py        # Trip profile + persona management
-│   │   │   ├── image_service.py          # Image CRUD + feature persistence
-│   │   │   └── feedback_service.py       # Feedback operations
+│   │   │   ├── booking_service.py              # Booking + Stripe payment flow
+│   │   │   ├── chat_service.py                 # Chat/conversation DB operations
+│   │   │   ├── flight_service.py               # Amadeus flight search + booking
+│   │   │   ├── image_service.py                # Image CRUD + feature persistence
+│   │   │   ├── itinerary_service.py            # Itinerary stop creation
+│   │   │   ├── place_search_service.py         # Place search & exploration
+│   │   │   └── profile_service.py              # Trip profile + persona management
 │   │   ├── repositories/                 # Database query abstraction
 │   │   ├── ws/                           # WebSocket manager
 │   │   └── main.py                       # App entry point
@@ -488,7 +489,8 @@ TourMate-AI/
 │   ├── alembic/                          # Database migrations (31+ versions)
 │   ├── tests/                            # Test suite
 │   │   ├── unit/test_ai_engine/          # AI engine unit tests (20+ files)
-│   │   ├── unit/test_services/           # Service layer tests
+│   │   ├── unit/test_services/           # Application service tests
+│   │   ├── unit/test_external/           # External client tests
 │   │   ├── unit/test_routes/             # API route tests
 │   │   ├── integration/                  # Integration tests (20+)
 │   │   └── e2e/                          # End-to-end tests
@@ -603,6 +605,7 @@ pytest tests/unit/ -v
 pytest tests/integration/ -v
 
 # Run specific file
+pytest tests/unit/test_ai_engine/test_amadeus_client.py -v
 pytest tests/unit/test_ai_engine/test_llm_client.py -v
 
 # Stop on first failure

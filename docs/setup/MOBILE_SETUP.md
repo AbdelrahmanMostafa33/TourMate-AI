@@ -257,10 +257,11 @@ The mobile app communicates with the FastAPI backend via REST API and WebSocket.
 
 The Android emulator cannot reach `localhost` on your machine — it uses a special IP instead.
 
-Find the config file (likely `lib/core/network/api_services.dart` or `lib/core/constants.dart`) and set:
+The app already selects `10.0.2.2` for Android emulators and `localhost` for the iOS simulator. Start the app normally:
 
-```dart
-// http://10.0.2.2 maps to your PC's localhost inside the emulator
+```bash
+cd mobile
+flutter run
 ```
 
 ### If testing with a physical device
@@ -273,11 +274,22 @@ ipconfig
 # Look for "IPv4 Address" under your Wi-Fi adapter — e.g. 192.168.1.5
 ```
 
-Then set the base URL to `http://192.168.1.5:8000`.
+The API URL must use your PC's Wi-Fi IPv4 address. Pass it at launch (replace the example address):
+
+```bash
+cd mobile
+flutter run --dart-define=API_BASE_URL=http://192.168.1.5:8000
+```
+
+The same define works for Android and iOS devices. The app derives the chat WebSocket URL from this value.
 
 ### If the backend is deployed
 
-Replace with the deployed URL (e.g. `https://api.tourmate.ai`).
+Use the deployed HTTPS URL (for example `https://api.example.com`):
+
+```bash
+flutter run --dart-define=API_BASE_URL=https://api.example.com
+```
 
 ---
 
@@ -359,9 +371,9 @@ The mobile app uses a **feature-first** folder architecture with a consistent in
 ```
 feature/
 ├── data/
-│   ├── datasource/    # Remote/local data sources (API calls, Firebase)
+│   ├── datasources/    # Remote/local data sources (API calls, Firebase)
 │   ├── models/        # Data models (freezed + json_serializable)
-│   └── repository/    # Repository pattern (abstracts data sources)
+│   └── repositories/    # Repository pattern (abstracts data sources)
 ├── logic/
 │   ├── feature_cubit.dart    # State management (flutter_bloc)
 │   └── feature_state.dart    # State classes (freezed union types)
@@ -420,14 +432,9 @@ The file is missing from `android/app/`. Follow Step 9 to download and place it 
 
 ---
 
-### ❌ `CLEARTEXT communication not permitted` (HTTP blocked on Android)
+### ❌ API requests fail on a physical device
 
-Android 9+ blocks plain HTTP by default. For local development, add this to `android/app/src/main/AndroidManifest.xml`:
-
-```xml
-<application
-    android:usesCleartextTraffic="true"   ← add this line
-    ...>
+The emulator-only defaults (`10.0.2.2` on Android and `localhost` on the iOS simulator) do not point to your computer from a physical phone. Set `API_BASE_URL` to your computer's Wi-Fi IPv4 address as shown in section 10, and make sure the backend is listening on `0.0.0.0:8000` and the firewall allows port 8000.
 ```
 
 > Only do this for development. The production build should use HTTPS.

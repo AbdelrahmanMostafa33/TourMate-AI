@@ -53,9 +53,9 @@ flowchart TB
 
         subgraph Repos["Repository Layer"]
             R1["BaseRepo"]
-            R2["ItineraryRepo"]
+            R2["ItineraryRepository"]
             R3["PlaceRepo"]
-            R4["ProfileRepo"]
+            R4["ProfileRepository"]
         end
     end
 

@@ -1,8 +1,10 @@
 fastapi
+httpx
 uvicorn
 sqlalchemy[asyncio]
 asyncpg
 psycopg2-binary
+alembic
 python-dotenv
 pydantic-settings
 firebase-admin

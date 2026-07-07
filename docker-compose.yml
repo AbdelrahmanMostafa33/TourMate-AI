@@ -1,0 +1,32 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: tourmate-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-tourmate}
+      POSTGRES_USER: ${POSTGRES_USER:-tourmate_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tourmate_dev_password}
+    ports:
+      - "5432:5432"
+    volumes:
+      - tourmate_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-tourmate_user} -d ${POSTGRES_DB:-tourmate}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: tourmate-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - tourmate_redis_data:/data
+    command: ["redis-server", "--appendonly", "yes"]
+
+volumes:
+  tourmate_postgres_data:
+  tourmate_redis_data:

@@ -25,6 +25,7 @@ Thumbs.db
 # === Secrets ===
 *.credentials.json
 firebase-credentials.json
+docs/diagrams/plantuml.jar
 
 # === Temp files ===
 ~$*.docx

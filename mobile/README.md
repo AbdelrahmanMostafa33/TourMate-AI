@@ -46,6 +46,8 @@ flutter run
 
 ## Project Structure
 
+See [Project Structure and Naming](../docs/architecture/project-structure.md) for feature-layer boundaries and file naming rules.
+
 ```
 lib/
 ├── app/                        # App config, routing, theme
@@ -93,5 +95,5 @@ lib/
 | Resource | Link |
 |----------|------|
 | 📖 **Main Project README** | [../README.md](../README.md) — architecture, features, API reference, tech stack |
-| 🛠️ **Detailed Setup Guide** | [docs/SETUPS/MOBILE_SETUP.md](../docs/SETUPS/MOBILE_SETUP.md) — Flutter SDK, Android Studio, Firebase |
+| 🛠️ **Detailed Setup Guide** | [docs/setup/MOBILE_SETUP.md](../docs/setup/MOBILE_SETUP.md) — Flutter SDK, Android Studio, Firebase |
 | ⚙️ **Backend Component** | [../backend/README.md](../backend/README.md) — FastAPI service overview |
