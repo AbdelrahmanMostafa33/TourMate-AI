@@ -19,7 +19,7 @@ class TestAgentRegistry:
         """extractor → Groq Llama 3.3 70B, low temp for extraction."""
         config = AGENT_LLM_REGISTRY["extractor"]
         assert config.provider == Provider.GROQ
-        assert config.model == "llama-3.3-70b-versatile"
+        assert config.model == "openai/gpt-oss-120b"
         assert config.temperature == 0.1
         assert config.max_tokens == 512
 
@@ -27,7 +27,7 @@ class TestAgentRegistry:
         """router → Groq Llama 3.3 70B, low temp for consistent extraction."""
         config = AGENT_LLM_REGISTRY["router"]
         assert config.provider == Provider.GROQ
-        assert config.model == "llama-3.3-70b-versatile"
+        assert config.model == "openai/gpt-oss-120b"
         assert config.temperature == 0.2
         assert config.max_tokens == 2048
 
@@ -35,7 +35,7 @@ class TestAgentRegistry:
         """preference_reranker → Groq Llama 3.3 70B, low temp for consistent reranking."""
         config = AGENT_LLM_REGISTRY["preference_reranker"]
         assert config.provider == Provider.GROQ
-        assert config.model == "llama-3.3-70b-versatile"
+        assert config.model == "openai/gpt-oss-120b"
         assert config.temperature == 0.2
         assert config.max_tokens == 2048
 
@@ -43,7 +43,7 @@ class TestAgentRegistry:
         """validator → Groq Llama 3.3 70B, low temp for consistent checks."""
         config = AGENT_LLM_REGISTRY["validator"]
         assert config.provider == Provider.GROQ
-        assert config.model == "llama-3.3-70b-versatile"
+        assert config.model == "openai/gpt-oss-120b"
         assert config.temperature == 0.2
         assert config.max_tokens == 2048
 
@@ -51,7 +51,7 @@ class TestAgentRegistry:
         """review_qa → Groq Llama 3.3 70B, higher temp for natural QA."""
         config = AGENT_LLM_REGISTRY["review_qa"]
         assert config.provider == Provider.GROQ
-        assert config.model == "llama-3.3-70b-versatile"
+        assert config.model == "openai/gpt-oss-120b"
         assert config.temperature == 0.7
         assert config.max_tokens == 8192
 
@@ -59,7 +59,7 @@ class TestAgentRegistry:
         """persona_updater → Groq Llama 3.3 70B, moderate temp."""
         config = AGENT_LLM_REGISTRY["persona_updater"]
         assert config.provider == Provider.GROQ
-        assert config.model == "llama-3.3-70b-versatile"
+        assert config.model == "openai/gpt-oss-120b"
         assert config.temperature == 0.3
         assert config.max_tokens == 512
 
@@ -67,7 +67,7 @@ class TestAgentRegistry:
         """hotel_selector → Groq Llama 3.3 70B, moderate temp."""
         config = AGENT_LLM_REGISTRY["hotel_selector"]
         assert config.provider == Provider.GROQ
-        assert config.model == "llama-3.3-70b-versatile"
+        assert config.model == "openai/gpt-oss-120b"
         assert config.temperature == 0.3
         assert config.max_tokens == 8192
 
@@ -75,7 +75,7 @@ class TestAgentRegistry:
         """modifier → Gemini 2.5 Flash, temperature 0 for deterministic edits."""
         config = AGENT_LLM_REGISTRY["modifier"]
         assert config.provider == Provider.GEMINI
-        assert config.model == "gemini-2.5-flash"
+        assert config.model == "gemini-3.8-flash"
         assert config.temperature == 0.0
         assert config.max_tokens == 8192
 
@@ -83,7 +83,7 @@ class TestAgentRegistry:
         """planner → Gemini 2.5 Flash, moderate temp for creative itineraries."""
         config = AGENT_LLM_REGISTRY["planner"]
         assert config.provider == Provider.GEMINI
-        assert config.model == "gemini-2.5-flash"
+        assert config.model == "gemini-3.8-flash"
         assert config.temperature == 0.7
         assert config.max_tokens == 8192
 
@@ -91,7 +91,7 @@ class TestAgentRegistry:
         """vision → Gemini 2.5 Flash (multimodal), moderate temp."""
         config = AGENT_LLM_REGISTRY["vision"]
         assert config.provider == Provider.GEMINI
-        assert config.model == "gemini-2.5-flash"
+        assert config.model == "gemini-3.8-flash"
         assert config.temperature == 0.7
         assert config.max_tokens == 8192
 

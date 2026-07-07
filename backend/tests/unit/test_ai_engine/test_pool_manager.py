@@ -37,8 +37,10 @@ SAMPLE_POOL = [
 
 class TestExtractUsedPlaceIds:
     def test_collects_stops_and_hotels(self):
+        """extract_used_place_ids collects stops; hotels are excluded
+        (handled in post-approval HOTEL_SELECTION phase)."""
         used = extract_used_place_ids(SAMPLE_ITINERARY)
-        assert used == {"p1", "p2", "h1"}
+        assert used == {"p1", "p2"}
 
 
 class TestGetFreshPool:
@@ -46,15 +48,18 @@ class TestGetFreshPool:
         used = extract_used_place_ids(SAMPLE_ITINERARY)
         fresh = get_fresh_pool(SAMPLE_POOL, used)
         fresh_ids = {p["id"] for p in fresh}
-        assert fresh_ids == {"p3", "p4", "h2"}
+        # Hotels are excluded from used_ids (HOTEL_SELECTION phase),
+        # so h1 and h2 remain in the fresh pool.
+        assert fresh_ids == {"p3", "p4", "h1", "h2"}
 
 
 class TestComputePoolMetadata:
     def test_metadata_counts(self):
         meta = compute_pool_metadata(SAMPLE_POOL, SAMPLE_POOL[:4], SAMPLE_ITINERARY)
         assert meta["filtered_count"] == len(SAMPLE_POOL)
-        assert meta["used_count"] == 3
-        assert meta["remaining_unused"] == 3
+        # Hotels excluded from used_ids (HOTEL_SELECTION phase): only p1, p2
+        assert meta["used_count"] == 2
+        assert meta["remaining_unused"] == 4
         assert 0.0 <= meta["coverage_score"] <= 1.0
 
 

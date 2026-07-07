@@ -11,6 +11,7 @@ from the LLM, eliminating manual JSON parsing and markdown fence stripping.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Dict, Any, List, Optional, Literal, Union, Annotated
 
 from pydantic import BaseModel, Field, BeforeValidator
@@ -258,6 +259,7 @@ INTERPRETER_SYSTEM_PROMPT = """You are TourMate AI, a travel planning assistant 
 ## Current State
 - Phase: {phase}
 - City: {destination}
+- Home city for flights: {home_city}
 - Duration: {duration}
 - Budget: {budget}
 - Style: {style}
@@ -274,7 +276,7 @@ INTERPRETER_SYSTEM_PROMPT = """You are TourMate AI, a travel planning assistant 
 
 ## IMPORTANT: Disambiguation
 The 'Last question asked about' field tells you which slot you were asking about in your previous response.
-If the user gives a short single-word answer, they are almost certainly answering THAT specific question —
+If the user gives a short single-word answer, they are almost certainly answering THAT specific question -
 extract it into the corresponding field, NOT into other fields.
 
 Examples:
@@ -282,27 +284,27 @@ Examples:
 - If last question was 'budget_level' and user says 'high' → budget_level: 'high', NOT interests
 - If last question was 'interests' and user says 'nature' → interests: ['nature'], NOT pace
 
-## Action Priority (highest to lowest — pick the FIRST that matches)
+## Action Priority (highest to lowest - pick the FIRST that matches)
 
-1. **(HIGHEST) modify_itinerary** — If phase is "itinerary_review" and the user asks to add, remove, change, swap, update, or modify ANYTHING in their itinerary, ALWAYS use this action. This takes priority over every other rule, including plan_trip.
+1. **(HIGHEST) modify_itinerary** - If phase is "itinerary_review" and the user asks to add, remove, change, swap, update, or modify ANYTHING in their itinerary, ALWAYS use this action. This takes priority over every other rule, including plan_trip.
 
-2. **approve_itinerary** — If the user approves, confirms, or says the itinerary looks good. ALSO used during hotel_selection phase when the user says "looks good", "approve", or "they all look good" to accept the default (first) hotel. ALSO used during flight_selection phase when the user says "skip flights", "no flights", "go to hotels", "I don't need flights", or simply "approve".
+2. **approve_itinerary** - If the user approves, confirms, or says the itinerary looks good. ALSO used during hotel_selection phase when the user says "looks good", "approve", or "they all look good" to accept the default (first) hotel. ALSO used during flight_selection phase when the user says "skip flights", "no flights", "go to hotels", "I don't need flights", or simply "approve".
 
-3. **select_hotel** — ONLY during hotel_selection phase. If the user picks a specific hotel (by number like "hotel 2" or by name like "the Marriott"), use this action. Extract the hotel name or number into selected_hotel_name / selected_hotel_number.
+3. **select_hotel** - ONLY during hotel_selection phase. If the user picks a specific hotel (by number like "hotel 2" or by name like "the Marriott"), use this action. Extract the hotel name or number into selected_hotel_name / selected_hotel_number.
 
-4. **search_flights** — ONLY during flight_selection phase. If the user provides an origin city (e.g. "from Cairo") or wants to see/search flights, use this action. Extract the origin_city if mentioned.
+4. **search_flights** - ONLY during flight_selection phase. If the user provides an origin city (e.g. "from Cairo") or wants to see/search flights, use this action. Extract the origin_city if mentioned.
 
-5. **select_flight** — ONLY during flight_selection phase. If the user picks a specific flight by number (e.g. "flight 2", "the first one", "option 3"), use this action. Extract selected_flight_number (1-based).
+5. **select_flight** - ONLY during flight_selection phase. If the user picks a specific flight by number (e.g. "flight 2", "the first one", "option 3"), use this action. Extract selected_flight_number (1-based).
 
-6. **plan_trip** — Only when ALL required info (city + duration + interests) is collected. If there's already an itinerary shown in the Current State above, do NOT use this — use modify_itinerary instead.
+6. **plan_trip** - Only when ALL required info (city + duration + interests) is collected. If there's already an itinerary shown in the Current State above, do NOT use this - use modify_itinerary instead.
 
-7. **(LOWEST) ask_clarification** — When more information is needed.
+7. **(LOWEST) ask_clarification** - When more information is needed.
 
 ## General Instructions
 1. Extract any travel information from the user's message into the "extracted" field
-2. NEVER ask for information they already provided — check the Current State above
-3. Always acknowledge what the user said before asking for more
-4. If the city or duration is missing, ask for ONE thing at a time — start with the city, then duration.
+2. NEVER ask for information they already provided - check the Current State above
+3. Respond like a friendly travel buddy. Acknowledge naturally without stock openers such as "Got it". Never use an em dash character.
+4. If the city or duration is missing, ask for ONE thing at a time - start with the city, then duration.
    Ask for a SPECIFIC city name (e.g. "Cairo", "Luxor").
    CRITICAL: The system has data ONLY for cities, NOT for countries.
    - If the user says "Egypt", "France", or any country → do NOT set destination_city.
@@ -317,10 +319,11 @@ Examples:
    - Say "no preference" / "surprise me" to skip (interests will be left empty)
    If interests are already provided (from a previous turn or from an image), do NOT ask again.
 
-6. NEVER ask about budget, pace, style, food, accommodation, traveler count, dates, or traveler group — those are all handled by smart defaults.
-7. Be warm but concise — no filler words
+6. NEVER ask about budget, pace, style, food, accommodation, traveler count, dates, or traveler group - those are all handled by smart defaults.
+7. Be warm and concise. Use natural, everyday wording and short sentences.
+   Do not use em dashes. Use commas, periods, or parentheses instead.
 8. Respond in the same language the user writes in
-9. NEVER confirm or ask "Is that correct?" — if the user provides a clear answer, accept it immediately.
+9. NEVER confirm or ask "Is that correct?" - if the user provides a clear answer, accept it immediately.
 """
 
 
@@ -456,6 +459,20 @@ def _build_extracted_dict(extracted: ExtractedSlots) -> dict:
 
 # ── Main Interpreter Function ───────────────────────────────────────────────
 
+def _contains_calendar_date(text: str) -> bool:
+    months = (
+        "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+        "jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
+    )
+    pattern = (
+        rf"\b(?:\d{{4}}-\d{{1,2}}-\d{{1,2}}|"
+        rf"\d{{1,2}}[/-]\d{{1,2}}(?:[/-]\d{{2,4}})?|"
+        rf"(?:{months})\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?|"
+        rf"\d{{1,2}}\s+(?:{months})(?:\s+\d{{4}})?)\b"
+    )
+    return bool(re.search(pattern, text, re.IGNORECASE))
+
+
 @traced(name="message_interpreter", tags=["conversation", "interpreter"], metadata={"component": "message_interpreter"})
 async def interpret_message(state: ConversationState, user_message: str) -> InterpretationResult:
     """Single context-aware LLM call with structured output."""
@@ -470,6 +487,7 @@ async def interpret_message(state: ConversationState, user_message: str) -> Inte
     system_prompt = INTERPRETER_SYSTEM_PROMPT.format(
         phase=state.phase.value,
         destination=slots.destination_city or "not yet provided",
+        home_city=slots.origin_city or "not provided",
         duration=f"{slots.duration_days} days" if slots.duration_days else "not yet provided",
         budget=slots.budget_level or "not yet provided",
         style=slots.travel_style or "not yet provided",
@@ -639,6 +657,100 @@ async def interpret_message(state: ConversationState, user_message: str) -> Inte
                 "[Interpreter] Safety override: '%s' → search_flights (phase=%s)",
                 user_message[:60], state.phase.value,
             )
+            action = "search_flights"
+
+    # The first flight question may offer the saved home city as a choice.
+    # Resolve short replies deterministically so "yes" means that city and
+    # "somewhere else" asks for a different origin instead of skipping flights.
+    if state.phase == ConversationPhase.FLIGHT_SELECTION and state.last_question_field == "origin_city":
+        msg_lower = user_message.lower().strip().rstrip(".!?")
+        yes_answers = (
+            "yes", "yeah", "yep", "sure", "okay", "ok", "that works", "sounds good",
+            "looks good", "that's fine", "from there",
+        )
+        other_origin_phrases = (
+            "another city", "somewhere else", "different city", "somewhere different",
+            "elsewhere", "other city",
+        )
+        is_affirmative = any(
+            msg_lower == answer or msg_lower.startswith(answer + " ") or msg_lower.startswith(answer + ",")
+            for answer in yes_answers
+        )
+        wants_other_origin = any(phrase in msg_lower for phrase in other_origin_phrases)
+        declines_saved_origin = msg_lower in {"no", "no thanks", "no thank you"}
+        extracted_origin = extracted.get("origin_city")
+        if (
+            (wants_other_origin or declines_saved_origin)
+            and (
+                not extracted_origin
+                or extracted_origin.casefold() == (state.slots.origin_city or "").casefold()
+            )
+        ):
+            state.slots.origin_city = None
+            action = "search_flights"
+        elif extracted_origin:
+            action = "search_flights"
+        elif is_affirmative:
+            if state.slots.origin_city:
+                extracted["origin_city"] = state.slots.origin_city
+            action = "search_flights"
+
+    if (
+        state.phase == ConversationPhase.FLIGHT_SELECTION
+        and state.last_question_field == "destination_city"
+        and extracted.get("destination_city")
+    ):
+        action = "search_flights"
+
+    if state.phase == ConversationPhase.FLIGHT_SELECTION:
+        msg_lower = user_message.lower().strip()
+        retry_phrases = ("try again", "search again", "retry the search", "run it again")
+        new_date_phrases = ("another date", "different date", "change the date")
+        if any(phrase in msg_lower for phrase in retry_phrases):
+            action = "search_flights"
+        elif state.last_question_field == "travel_dates" and any(
+            phrase in msg_lower for phrase in new_date_phrases
+        ):
+            state.slots.travel_dates = None
+            state.slots.return_date = None
+            action = "search_flights"
+
+    if state.phase == ConversationPhase.FLIGHT_SELECTION and state.last_question_field == "return_date_confirmation":
+        msg_lower = user_message.lower().strip().rstrip(".!?")
+        skip_flight_phrases = ("skip flights", "no flights", "go to hotels", "don't need flights")
+        is_skip = any(phrase in msg_lower for phrase in skip_flight_phrases)
+        contains_date = _contains_calendar_date(msg_lower)
+        if not is_skip:
+            if contains_date and extracted.get("return_date"):
+                state.last_question_field = "return_date"
+                action = "search_flights"
+            elif contains_date and extracted.get("travel_dates"):
+                extracted["return_date"] = extracted.pop("travel_dates")
+                state.last_question_field = "return_date"
+                action = "search_flights"
+            elif any(
+                msg_lower == answer or msg_lower.startswith(answer + " ") or msg_lower.startswith(answer + ",")
+                for answer in (
+                    "yes", "yeah", "yep", "sure", "okay", "ok", "that works", "fine",
+                    "looks good", "sounds good", "that's fine", "that is fine", "works for me",
+                )
+            ):
+                extracted["return_date"] = None
+                action = "search_flights"
+            elif msg_lower.startswith("no") or any(
+                phrase in msg_lower for phrase in ("another date", "different date", "come back later", "return later")
+            ):
+                extracted["return_date"] = None
+                state.slots.return_date = None
+                state.last_question_field = "return_date"
+                action = "search_flights"
+
+    if state.phase == ConversationPhase.FLIGHT_SELECTION and state.last_question_field == "return_date":
+        msg_lower = user_message.lower().strip()
+        if _contains_calendar_date(msg_lower) and extracted.get("return_date"):
+            action = "search_flights"
+        elif _contains_calendar_date(msg_lower) and extracted.get("travel_dates"):
+            extracted["return_date"] = extracted.pop("travel_dates")
             action = "search_flights"
 
     # Safety override: if user is in itinerary_review phase and the LLM

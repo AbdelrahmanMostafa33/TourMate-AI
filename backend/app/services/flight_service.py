@@ -54,7 +54,7 @@ from app.models.enums import (
     PaymentStatus,
 )
 from app.models.booking import Booking, Payment, Receipt
-from app.services.amadeus_client import amadeus_client
+from app.external.amadeus_client import amadeus_client
 
 logger = logging.getLogger(__name__)
 

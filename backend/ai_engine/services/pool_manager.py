@@ -33,7 +33,7 @@ from ai_engine.services.embedding_service import (
     load_place_embeddings,
 )
 from app.core.database import async_session
-from app.repositories.place_repo import PlaceRepository
+from app.repositories.place_repository import PlaceRepository
 
 logger = logging.getLogger(__name__)
 

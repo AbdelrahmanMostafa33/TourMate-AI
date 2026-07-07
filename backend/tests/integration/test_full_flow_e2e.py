@@ -14,10 +14,11 @@ External services (Amadeus flight search, DB hotel search) are mocked so the
 test is deterministic and doesn't require network access or a seeded database.
 """
 
+import json
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
 import uuid
-
-from unittest.mock import patch, AsyncMock
 
 
 # ── Mock Data ──────────────────────────────────────────────────────────────────
@@ -99,6 +100,203 @@ MOCK_HOTEL_OFFERS = [
 ]
 
 
+def build_planning_llm_response(num_days=3, num_stops_per_day=3):
+    from ai_engine.schemas.planning_schema import Day, ItineraryPlan, Stop
+    place_ids = ["place_001", "place_002", "place_003", "place_004"]
+    days = []
+    for day_num in range(1, num_days + 1):
+        stops = []
+        for i in range(num_stops_per_day):
+            idx = (day_num - 1) * num_stops_per_day + i
+            stops.append(Stop(
+                id=place_ids[idx % len(place_ids)],
+                why_recommended="Great spot",
+                estimated_duration_minutes=90,
+                suggested_time_of_day=["morning", "afternoon", "evening"][i % 3],
+            ))
+        days.append(Day(day_number=day_num, theme=f"Day {day_num}", stops=stops))
+    return ItineraryPlan(destination="Cairo", duration_days=num_days, days=days)
+
+
+_e2e_state = {"post_itinerary": False}
+
+
+MOCK_CAIRO_PLACES = [
+    {"id": "place_001", "name": "Egyptian Museum", "category": "attraction",
+     "sub_category": "museum", "lat": 30.0478, "lon": 31.2336,
+     "rating": 4.7, "popularity_score": 95, "interest_tags": ["history", "art"],
+     "description": "World-famous museum", "review_count": 2000,
+     "address": "Tahrir Square", "hours": {}, "photos": [], "maps_link": None},
+    {"id": "place_002", "name": "Khan El Khalili", "category": "attraction",
+     "sub_category": "market", "lat": 30.0476, "lon": 31.2611,
+     "rating": 4.5, "popularity_score": 85, "interest_tags": ["history", "food"],
+     "description": "Historic bazaar", "review_count": 1500,
+     "address": "El Muezz St", "hours": {}, "photos": [], "maps_link": None},
+    {"id": "place_003", "name": "Pyramids of Giza", "category": "attraction",
+     "sub_category": "historic monument", "lat": 29.9792, "lon": 31.1342,
+     "rating": 4.8, "popularity_score": 100, "interest_tags": ["history"],
+     "description": "Ancient wonders", "review_count": 5000,
+     "address": "Al Haram", "hours": {}, "photos": [], "maps_link": None},
+    {"id": "place_004", "name": "Cairo Tower", "category": "attraction",
+     "sub_category": "landmark", "lat": 30.0461, "lon": 31.2247,
+     "rating": 4.3, "popularity_score": 70, "interest_tags": ["art"],
+     "description": "Panoramic city views", "review_count": 800,
+     "address": "Zamalek", "hours": {}, "photos": [], "maps_link": None},
+    {"id": "place_005", "name": "Al-Azhar Mosque", "category": "attraction",
+     "sub_category": "mosque", "lat": 30.0471, "lon": 31.2622,
+     "rating": 4.6, "popularity_score": 80, "interest_tags": ["culture", "history"],
+     "description": "Historic Islamic mosque", "review_count": 1200,
+     "address": "Al-Azhar", "hours": {}, "photos": [], "maps_link": None},
+    {"id": "place_006", "name": "Zooba Egyptian Restaurant", "category": "restaurant",
+     "sub_category": "local cuisine", "lat": 30.0465, "lon": 31.2288,
+     "rating": 4.4, "popularity_score": 75, "interest_tags": ["food"],
+     "cuisine_type": "local cuisine",
+     "description": "Authentic Egyptian food", "review_count": 600,
+     "address": "Zamalek", "hours": {}, "photos": [], "maps_link": None},
+]
+
+
+class _MockSessionManager:
+    """In-memory SessionManager mock for E2E tests without a Redis server."""
+
+    def __init__(self):
+        self._store: dict = {}
+        self.is_connected = True
+
+    async def connect(self):
+        pass
+
+    async def close(self):
+        pass
+
+    async def resume_or_create(self, user_id, session_id=None, recovery_state=None):
+        from ai_engine.conversation.conversation_state import (
+            ConversationPhase,
+            ConversationState,
+            TripSlots,
+        )
+        if session_id and session_id in self._store:
+            return self._store[session_id]
+        if recovery_state:
+            state = ConversationState.from_dict(recovery_state)
+            state.session_id = session_id or str(uuid.uuid4())
+            self._store[state.session_id] = state
+            return state
+        slots = TripSlots(
+            destination_city="Cairo",
+            duration_days=3,
+            interests=[],
+        )
+        state = ConversationState(
+            session_id=session_id or str(uuid.uuid4()),
+            user_id=user_id,
+            phase=ConversationPhase.GREETING,
+            slots=slots,
+        )
+        self._store[state.session_id] = state
+        return state
+
+    async def save(self, state):
+        self._store[state.session_id] = state
+        return True
+
+    async def load(self, session_id):
+        return self._store.get(session_id)
+
+    async def extend_ttl(self, session_id):
+        pass
+
+    async def get_active_session(self, user_id):
+        return None
+
+
+def _mock_invoke_with_fallback(agent_role, messages, structured_output=None, **kwargs):
+    if structured_output is not None:
+        try:
+            from ai_engine.schemas.planning_schema import ItineraryPlan
+            if structured_output is ItineraryPlan:
+                return build_planning_llm_response(num_days=3, num_stops_per_day=3)
+        except Exception:
+            pass
+        try:
+            from ai_engine.conversation.message_interpreter import ExtractedSlots, InterpreterOutput
+            if structured_output is InterpreterOutput:
+                msg_text = " ".join(str(getattr(m, "content", m)) for m in messages).lower()
+
+                # ── Selections ──────────────────────────────────────────
+                if "select flight" in msg_text:
+                    import re as _re
+                    mnum = _re.search(r"flight\s*(\d)", msg_text)
+                    return InterpreterOutput(
+                        action="select_flight",
+                        extracted=ExtractedSlots(selected_flight_number=mnum.group(1) if mnum else "1"),
+                        response="Flight selected.",
+                    )
+                if "select hotel" in msg_text:
+                    import re as _re
+                    mnum = _re.search(r"hotel\s*(\d)", msg_text)
+                    return InterpreterOutput(
+                        action="select_hotel",
+                        extracted=ExtractedSlots(selected_hotel_number=mnum.group(1) if mnum else "1"),
+                        response="Hotel selected.",
+                    )
+
+                # ── Flight search (origin / date) after itinerary ───────
+                # Only force flight search once an itinerary exists; before
+                # that, fall through to normal clarification/planning so the
+                # greeting → slot_filling → itinerary flow is preserved.
+                if _e2e_state["post_itinerary"] and (
+                    any(kw in msg_text for kw in ("dubai", "fly from", "origin", "july", "jul ", "21"))
+                ):
+                    kw = {}
+                    if any(k in msg_text for k in ("dubai", "fly from", "origin")):
+                        kw["origin_city"] = "Dubai"
+                    if any(k in msg_text for k in ("july", "jul ", "21")):
+                        kw["travel_dates"] = "2026-07-21"
+                    return InterpreterOutput(
+                        action="search_flights",
+                        extracted=ExtractedSlots(**kw),
+                        response="Searching flights...",
+                    )
+
+                # ── Approval after itinerary exists ─────────────────────
+                if _e2e_state["post_itinerary"] and any(
+                    kw in msg_text for kw in ("looks good", "approve", "sounds good", "that works", "perfect")
+                ):
+                    return InterpreterOutput(
+                        action="approve_itinerary",
+                        extracted=ExtractedSlots(),
+                        response="Approved!",
+                    )
+
+                # ── Planning intent (requires interests) ────────────────
+                if "nightlife" in msg_text or "culture" in msg_text:
+                    _e2e_state["post_itinerary"] = True
+                    return InterpreterOutput(
+                        action="plan_trip",
+                        extracted=ExtractedSlots(
+                            destination_city="Cairo",
+                            duration_days="3",
+                            interests=["nightlife", "culture"],
+                        ),
+                        response="Great! Let me plan your trip.",
+                    )
+                return InterpreterOutput(
+                    action="ask_clarification",
+                    extracted=ExtractedSlots(destination_city="Cairo", duration_days="3"),
+                    response="What interests do you have?",
+                )
+        except Exception:
+            pass
+    resp = MagicMock()
+    resp.content = json.dumps({
+        "action": "plan_trip",
+        "extracted": {"destination_city": "Cairo", "duration_days": "3", "interests": ["nightlife", "culture"]},
+        "response": "Great! Let me plan your trip.",
+    })
+    return resp
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # Full-Flow E2E Test
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -122,13 +320,61 @@ class TestFullFlowE2E:
         # ── Patch external services ──────────────────────────────────────
         with (
             patch(
-                "ai_engine.agents.flight_selection_agent.search_flights_for_trip",
+                "ai_engine.conversation.orchestrator.search_flights_for_trip",
                 new=AsyncMock(return_value=MOCK_FLIGHT_OFFERS),
             ),
             patch(
-                "ai_engine.agents.hotel_selection_agent.search_hotels_for_trip",
+                "ai_engine.conversation.orchestrator.hs_search_hotels",
                 new=AsyncMock(return_value=MOCK_HOTEL_OFFERS),
             ),
+            patch(
+                "ai_engine.conversation.orchestrator.get_session_manager",
+                new=AsyncMock(return_value=_MockSessionManager()),
+            ),
+            patch(
+                "ai_engine.services.place_retriever.get_places_for_city",
+                new=AsyncMock(return_value=MOCK_CAIRO_PLACES),
+            ),
+            patch(
+                "ai_engine.graph.nodes.optimize_route",
+                new=AsyncMock(return_value={
+                    "optimized_itinerary": {
+                        "destination": "Cairo",
+                        "duration_days": 3,
+                        "days": [
+                            {"day_number": 1, "theme": "Day 1", "stops": [
+                                {"id": "place_001", "why_recommended": "Great", "estimated_duration_minutes": 90, "suggested_time_of_day": "morning"},
+                                {"id": "place_002", "why_recommended": "Great", "estimated_duration_minutes": 90, "suggested_time_of_day": "afternoon"},
+                                {"id": "place_006", "why_recommended": "Great", "estimated_duration_minutes": 90, "suggested_time_of_day": "evening"},
+                            ]},
+                            {"day_number": 2, "theme": "Day 2", "stops": [
+                                {"id": "place_003", "why_recommended": "Great", "estimated_duration_minutes": 90, "suggested_time_of_day": "morning"},
+                                {"id": "place_004", "why_recommended": "Great", "estimated_duration_minutes": 90, "suggested_time_of_day": "afternoon"},
+                                {"id": "place_005", "why_recommended": "Great", "estimated_duration_minutes": 90, "suggested_time_of_day": "evening"},
+                            ]},
+                            {"day_number": 3, "theme": "Day 3", "stops": [
+                                {"id": "place_001", "why_recommended": "Great", "estimated_duration_minutes": 90, "suggested_time_of_day": "morning"},
+                                {"id": "place_006", "why_recommended": "Great", "estimated_duration_minutes": 90, "suggested_time_of_day": "afternoon"},
+                            ]},
+                        ],
+                    }
+                }),
+            ),
+            patch(
+                "ai_engine.services.candidate_scorer.load_place_embeddings",
+                return_value={},
+            ),
+            patch(
+                "ai_engine.services.candidate_scorer.embed_query_async",
+                return_value=None,
+            ),
+            patch("ai_engine.agents.edit_classifier_agent.invoke_with_fallback", new=AsyncMock(side_effect=_mock_invoke_with_fallback)),
+            patch("ai_engine.agents.itinerary_modifier_agent.invoke_with_fallback", new=AsyncMock(side_effect=_mock_invoke_with_fallback)),
+            patch("ai_engine.agents.planning_agent.invoke_with_fallback", new=AsyncMock(side_effect=_mock_invoke_with_fallback)),
+            patch("ai_engine.agents.preference_reranker_agent.invoke_with_fallback", new=AsyncMock(side_effect=_mock_invoke_with_fallback)),
+            patch("ai_engine.conversation.message_interpreter.invoke_with_fallback", new=AsyncMock(side_effect=_mock_invoke_with_fallback)),
+            patch("ai_engine.services.itinerary_validator.invoke_with_fallback", new=AsyncMock(side_effect=_mock_invoke_with_fallback)),
+            patch("ai_engine.services.place_extractor.invoke_with_fallback", new=AsyncMock(side_effect=_mock_invoke_with_fallback)),
         ):
             # ── Import handle_chat after patching ────────────────────────
             from ai_engine.conversation.orchestrator import handle_chat

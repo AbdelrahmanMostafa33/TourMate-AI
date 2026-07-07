@@ -24,13 +24,20 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    # ── Drop stale indexes then tables ───────────────────────────────────────
-    op.drop_index(op.f("ix_days_itinerary_id"), table_name="days")
-    op.drop_table("days")
+    # ── Drop stale indexes then tables (only if the original names still exist) ──
+    # 015 renamed days -> itinerary_days and feedbacks -> feedback, so the old
+    # names are normally gone. Guard the drops so the migration is idempotent.
+    inspector = sa.inspect(op.get_bind())
+    existing_tables = set(inspector.get_table_names())
 
-    op.drop_index(op.f("ix_feedbacks_trip_id"), table_name="feedbacks")
-    op.drop_index(op.f("ix_feedbacks_user_id"), table_name="feedbacks")
-    op.drop_table("feedbacks")
+    if "days" in existing_tables:
+        op.drop_index(op.f("ix_days_itinerary_id"), table_name="days")
+        op.drop_table("days")
+
+    if "feedbacks" in existing_tables:
+        op.drop_index(op.f("ix_feedbacks_trip_id"), table_name="feedbacks")
+        op.drop_index(op.f("ix_feedbacks_user_id"), table_name="feedbacks")
+        op.drop_table("feedbacks")
 
 
 def downgrade() -> None:

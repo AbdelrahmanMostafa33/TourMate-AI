@@ -262,6 +262,8 @@ async def run_itinerary_modifier(
                 "modifier",
                 attempt_messages,
                 structured_output=ModifierResponse,
+                max_transient_retries=1,
+                fallback_models=["gemini-3.5-flash-lite"],
             )
 
             if response is None:

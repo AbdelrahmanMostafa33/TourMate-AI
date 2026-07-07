@@ -26,7 +26,7 @@ import pytest
 def _patch_settings():
     """Ensure AMADEUS_CLIENT_ID and AMADEUS_CLIENT_SECRET are set for any
     _build_client tests, without depending on the real .env file."""
-    with patch("app.services.amadeus_client.settings") as mock_settings:
+    with patch("app.external.amadeus_client.settings") as mock_settings:
         mock_settings.AMADEUS_CLIENT_ID = "test_id"
         mock_settings.AMADEUS_CLIENT_SECRET = "test_secret"
         yield mock_settings
@@ -39,7 +39,7 @@ def client():
     Uses __new__ to bypass _build_client entirely, avoiding any
     dependency on the real amadeus SDK or credentials.
     """
-    from app.services.amadeus_client import AmadeusClient
+    from app.external.amadeus_client import AmadeusClient
 
     c = AmadeusClient.__new__(AmadeusClient)
     c._client = MagicMock()
@@ -123,33 +123,33 @@ class TestBuildClient:
 
     def test_missing_client_id_returns_none(self):
         """When AMADEUS_CLIENT_ID is empty, _build_client should return None."""
-        with patch("app.services.amadeus_client.settings") as mock_settings:
+        with patch("app.external.amadeus_client.settings") as mock_settings:
             mock_settings.AMADEUS_CLIENT_ID = ""
             mock_settings.AMADEUS_CLIENT_SECRET = "test_secret"
 
-            from app.services.amadeus_client import AmadeusClient
+            from app.external.amadeus_client import AmadeusClient
 
             result = AmadeusClient._build_client()
             assert result is None
 
     def test_missing_client_secret_returns_none(self):
         """When AMADEUS_CLIENT_SECRET is empty, _build_client should return None."""
-        with patch("app.services.amadeus_client.settings") as mock_settings:
+        with patch("app.external.amadeus_client.settings") as mock_settings:
             mock_settings.AMADEUS_CLIENT_ID = "test_id"
             mock_settings.AMADEUS_CLIENT_SECRET = ""
 
-            from app.services.amadeus_client import AmadeusClient
+            from app.external.amadeus_client import AmadeusClient
 
             result = AmadeusClient._build_client()
             assert result is None
 
     def test_missing_both_returns_none(self):
         """When both credentials are empty, _build_client should return None."""
-        with patch("app.services.amadeus_client.settings") as mock_settings:
+        with patch("app.external.amadeus_client.settings") as mock_settings:
             mock_settings.AMADEUS_CLIENT_ID = ""
             mock_settings.AMADEUS_CLIENT_SECRET = ""
 
-            from app.services.amadeus_client import AmadeusClient
+            from app.external.amadeus_client import AmadeusClient
 
             result = AmadeusClient._build_client()
             assert result is None
@@ -159,7 +159,7 @@ class TestBuildClient:
 
         We patch builtins.__import__ to raise ImportError for the 'amadeus' module.
         """
-        with patch("app.services.amadeus_client.settings") as mock_settings:
+        with patch("app.external.amadeus_client.settings") as mock_settings:
             mock_settings.AMADEUS_CLIENT_ID = "test_id"
             mock_settings.AMADEUS_CLIENT_SECRET = "test_secret"
 
@@ -173,7 +173,7 @@ class TestBuildClient:
             # Only patch __import__ when the test needs it
             import builtins
             with patch.object(builtins, "__import__", side_effect=mock_import):
-                from app.services.amadeus_client import AmadeusClient
+                from app.external.amadeus_client import AmadeusClient
 
                 result = AmadeusClient._build_client()
                 assert result is None
@@ -181,7 +181,7 @@ class TestBuildClient:
     def test_success_returns_client_instance(self):
         """When credentials are set and SDK is available, _build_client should return
         a Client instance constructed with the right arguments."""
-        with patch("app.services.amadeus_client.settings") as mock_settings:
+        with patch("app.external.amadeus_client.settings") as mock_settings:
             mock_settings.AMADEUS_CLIENT_ID = "test_id"
             mock_settings.AMADEUS_CLIENT_SECRET = "test_secret"
 
@@ -192,7 +192,7 @@ class TestBuildClient:
             with patch("amadeus.Client") as mock_client_cls:
                 mock_client_cls.return_value = mock_instance
 
-                from app.services.amadeus_client import AmadeusClient
+                from app.external.amadeus_client import AmadeusClient
 
                 result = AmadeusClient._build_client()
                 assert result is mock_instance
@@ -214,7 +214,7 @@ class TestClientNotInitialised:
     @pytest.fixture
     def dead_client(self):
         """Return an AmadeusClient with _client = None."""
-        from app.services.amadeus_client import AmadeusClient
+        from app.external.amadeus_client import AmadeusClient
 
         c = AmadeusClient.__new__(AmadeusClient)
         c._client = None
@@ -519,7 +519,7 @@ class TestFormatError:
         exc = MagicMock()
         exc.response.body = '{"errors": [{"detail": "Invalid airport code", "title": "Bad Request"}]}'
 
-        from app.services.amadeus_client import AmadeusClient
+        from app.external.amadeus_client import AmadeusClient
 
         result = AmadeusClient._format_error(exc)
         assert result == "Amadeus API error: Invalid airport code"
@@ -529,7 +529,7 @@ class TestFormatError:
         exc = MagicMock()
         exc.response.body = '{"errors": [{"title": "Internal Server Error"}]}'
 
-        from app.services.amadeus_client import AmadeusClient
+        from app.external.amadeus_client import AmadeusClient
 
         result = AmadeusClient._format_error(exc)
         assert result == "Amadeus API error: Internal Server Error"
@@ -541,7 +541,7 @@ class TestFormatError:
         # Make str(exc) return something meaningful
         exc.__str__.return_value = "AmadeusResponseError"
 
-        from app.services.amadeus_client import AmadeusClient
+        from app.external.amadeus_client import AmadeusClient
 
         result = AmadeusClient._format_error(exc)
         assert result == "Amadeus API error: AmadeusResponseError"
@@ -552,7 +552,7 @@ class TestFormatError:
         # Don't add .response attribute — hasattr will be False
         del exc.response
 
-        from app.services.amadeus_client import AmadeusClient
+        from app.external.amadeus_client import AmadeusClient
 
         result = AmadeusClient._format_error(exc)
         assert "Amadeus API error" in result
@@ -561,7 +561,7 @@ class TestFormatError:
         """A non-Amadeus exception should use str(exc)."""
         exc = RuntimeError("Connection timed out")
 
-        from app.services.amadeus_client import AmadeusClient
+        from app.external.amadeus_client import AmadeusClient
 
         result = AmadeusClient._format_error(exc)
         assert result == "Amadeus API error: Connection timed out"
@@ -570,7 +570,7 @@ class TestFormatError:
         """An exception without a .response attribute at all."""
         exc = ValueError("Something went wrong")
 
-        from app.services.amadeus_client import AmadeusClient
+        from app.external.amadeus_client import AmadeusClient
 
         result = AmadeusClient._format_error(exc)
         assert result == "Amadeus API error: Something went wrong"
@@ -581,7 +581,7 @@ class TestFormatError:
         exc.response.body = "not json"
         exc.__str__.return_value = "AmadeusResponseError"
 
-        from app.services.amadeus_client import AmadeusClient
+        from app.external.amadeus_client import AmadeusClient
 
         result = AmadeusClient._format_error(exc)
         assert result == "Amadeus API error: AmadeusResponseError"

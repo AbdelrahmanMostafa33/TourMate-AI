@@ -24,6 +24,18 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 
+class FlightSearchUnavailable(RuntimeError):
+    """Flight provider lookup or search failed before returning availability."""
+
+
+class FlightLocationNotFound(ValueError):
+    """A city could not be mapped to a supported airport."""
+
+    def __init__(self, city_name: str, field: str):
+        super().__init__(city_name)
+        self.field = field
+
+
 # ── Flight Search ───────────────────────────────────────────────────────────
 
 
@@ -62,7 +74,8 @@ def resolve_city_to_iata(city_name: str) -> str | None:
     """Resolve a city name to an IATA code.
 
     First checks the local dictionary, then falls back to the
-    Amadeus API.  Returns None if resolution fails.
+    Amadeus API. Returns None when no airport matches and raises
+    FlightSearchUnavailable when the provider cannot be reached.
     """
     lower = city_name.lower().strip()
     if lower in _CITY_TO_IATA:
@@ -70,7 +83,7 @@ def resolve_city_to_iata(city_name: str) -> str | None:
 
     # Fallback: try Amadeus autocomplete
     try:
-        from app.services.amadeus_client import amadeus_client
+        from app.external.amadeus_client import amadeus_client
         raw_results = amadeus_client.search_cities(city_name, max_results=3)
         for raw in raw_results:
             iata = raw.get("iataCode", "")
@@ -81,6 +94,7 @@ def resolve_city_to_iata(city_name: str) -> str | None:
             "[FlightAgent] Amadeus city resolution failed for '%s': %s",
             city_name, exc,
         )
+        raise FlightSearchUnavailable("Airport lookup is temporarily unavailable") from exc
 
     return None
 
@@ -111,7 +125,7 @@ async def search_flights_for_trip(
 
     Returns:
         A list of dicts, each containing parsed flight info.
-        Empty list if search fails or no results.
+        Empty list when the provider returns no matching offers.
     """
     # Resolve IATA codes
     origin_iata = resolve_city_to_iata(origin_city)
@@ -119,10 +133,10 @@ async def search_flights_for_trip(
 
     if not origin_iata:
         logger.warning("[FlightAgent] Could not resolve origin city: %s", origin_city)
-        return []
+        raise FlightLocationNotFound(origin_city, "origin_city")
     if not dest_iata:
         logger.warning("[FlightAgent] Could not resolve destination city: %s", destination_city)
-        return []
+        raise FlightLocationNotFound(destination_city, "destination_city")
 
     # Default departure date: 30 days from now if not provided
     if not departure_date:
@@ -131,7 +145,7 @@ async def search_flights_for_trip(
 
     # Search via Amadeus
     try:
-        from app.services.amadeus_client import amadeus_client
+        from app.external.amadeus_client import amadeus_client
         raw_offers = amadeus_client.search_flights(
             origin=origin_iata,
             destination=dest_iata,
@@ -143,7 +157,7 @@ async def search_flights_for_trip(
         )
     except Exception as exc:
         logger.error("[FlightAgent] Flight search failed: %s", exc)
-        return []
+        raise FlightSearchUnavailable("Flight search provider failed") from exc
 
     if not raw_offers:
         logger.info("[FlightAgent] search_flights_for_trip — raw_offers is empty (got %d from Amadeus)", len(raw_offers) if raw_offers else 0)
@@ -165,6 +179,9 @@ async def search_flights_for_trip(
         except (KeyError, IndexError, ValueError, TypeError) as exc:
             logger.warning("[FlightAgent] Skipping malformed offer %d: %s", idx, exc)
             continue
+
+    if raw_offers and not parsed:
+        raise FlightSearchUnavailable("Flight provider returned unusable offers")
 
     logger.info(
         "[FlightAgent] search_flights_for_trip — parsed %d offers. First offer has raw_offer=%s, raw_offer is None=%s, raw_offer type=%s",
@@ -234,7 +251,7 @@ def _parse_offer(offer: dict, idx: int) -> dict:
     # Try to get airline name from Amadeus reference data
     airline_name = airline_code
     try:
-        from app.services.amadeus_client import amadeus_client
+        from app.external.amadeus_client import amadeus_client
         response = amadeus_client._client.reference_data.airlines.get(
             airlineCodes=airline_code
         )

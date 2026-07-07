@@ -91,11 +91,11 @@ class TestApplyFilters:
         filtered = _apply_filters(places, {}, "Cairo")
         assert len(filtered) == 1
 
-    def test_hotels_always_kept(self):
-        """Hotels should pass through regardless of other filters."""
+    def test_hotels_excluded_from_filters(self):
+        """Hotels are excluded from _apply_filters (handled in HOTEL_SELECTION phase)."""
         places = [_make_hotel(rating=1.0)]  # low rating
         filtered = _apply_filters(places, {}, "Cairo")
-        assert len(filtered) == 1
+        assert len(filtered) == 0
 
     def test_all_places_pass_rating_filter(self):
         """Interest filtering is soft — all rated places pass through."""
@@ -140,19 +140,19 @@ class TestApplyFilters:
         assert len(filtered) == len(close_places)  # all close places kept
 
     def test_mixed_categories_all_pass(self):
-        """All rated places pass — interest matching is soft, not hard."""
+        """Non-hotel places pass — hotels excluded from _apply_filters."""
         hotel = _make_hotel()
         museum = _make_place(name="Museum", interest_tags=["history"])
         bar = _make_place(name="Sports Bar", interest_tags=["sports"])
         prefs = {}
         filtered = _apply_filters([hotel, museum, bar], prefs, "Cairo")
         names = {p["name"] for p in filtered}
-        assert "Test Hotel" in names
+        assert "Test Hotel" not in names
         assert "Museum" in names
-        assert "Sports Bar" in names  # now kept — ranking agent scores relevance
+        assert "Sports Bar" in names
 
-    def test_hotel_filtered_by_accommodation_preferences(self):
-        """When accommodation_preferences is set, only matching hotels are kept."""
+    def test_hotels_excluded_regardless_of_accommodation_preferences(self):
+        """Hotels are excluded from _apply_filters even with accommodation_preferences set."""
         hotel = _make_hotel(accommodation_type="hotel")
         hostel = _make_hotel(id="h2", name="Test Hostel", accommodation_type="hostel")
         resort = _make_hotel(id="h3", name="Test Resort", accommodation_type="resort")
@@ -161,20 +161,20 @@ class TestApplyFilters:
         }
         filtered = _apply_filters([hotel, hostel, resort], prefs, "Cairo")
         names = {p["name"] for p in filtered}
-        assert "Test Resort" in names
+        assert "Test Resort" not in names
         assert "Test Hotel" not in names
         assert "Test Hostel" not in names
 
-    def test_hotel_kept_when_no_accommodation_preferences(self):
-        """When no accommodation_preferences is set, all hotels are kept."""
+    def test_hotels_excluded_when_no_accommodation_preferences(self):
+        """Hotels are excluded from _apply_filters regardless of preferences."""
         hotel = _make_hotel(accommodation_type="hotel")
         hostel = _make_hotel(id="h2", name="Test Hostel", accommodation_type="hostel")
         prefs = {}
         filtered = _apply_filters([hotel, hostel], prefs, "Cairo")
-        assert len(filtered) == 2
+        assert len(filtered) == 0
 
     def test_accommodation_maps_boutique_to_luxury(self):
-        """'boutique hotel' should map to 'luxury' and match luxury hotels."""
+        """'boutique hotel' maps to 'luxury' but hotels excluded from _apply_filters."""
         hotel = _make_hotel(accommodation_type="luxury")
         hostel = _make_hotel(id="h2", name="Test Hostel", accommodation_type="hostel")
         prefs = {
@@ -182,7 +182,7 @@ class TestApplyFilters:
         }
         filtered = _apply_filters([hotel, hostel], prefs, "Cairo")
         names = {p["name"] for p in filtered}
-        assert "Test Hotel" in names
+        assert "Test Hotel" not in names
         assert "Test Hostel" not in names
 
     def test_empty_places_returns_empty(self):
@@ -197,22 +197,22 @@ class TestCapCandidates:
     def test_caps_attractions(self):
         """Should cap attractions at max_attractions."""
         attractions = [_make_place(id=f"a_{i}") for i in range(100)]
-        result = _cap_candidates(attractions, max_attractions=30, max_restaurants=0, max_hotels=0)
+        result = _cap_candidates(attractions, max_attractions=30, max_restaurants=0)
         assert len(result) == 30
 
     def test_caps_restaurants(self):
         """Should cap restaurants at max_restaurants."""
         restaurants = [_make_restaurant(id=f"r_{i}") for i in range(20)]
-        result = _cap_candidates(restaurants, max_restaurants=10, max_attractions=0, max_hotels=0)
+        result = _cap_candidates(restaurants, max_restaurants=10, max_attractions=0)
         rest = [p for p in result if p["category"] == "restaurant"]
         assert len(rest) == 10
 
     def test_caps_hotels(self):
-        """Should cap hotels at max_hotels."""
+        """Hotels are excluded from _cap_candidates (handled in HOTEL_SELECTION phase)."""
         hotels = [_make_hotel(id=f"h_{i}") for i in range(20)]
-        result = _cap_candidates(hotels, max_hotels=5, max_attractions=0, max_restaurants=0)
+        result = _cap_candidates(hotels, max_attractions=0, max_restaurants=0)
         hotel = [p for p in result if p["category"] == "hotel"]
-        assert len(hotel) == 5
+        assert len(hotel) == 0
 
     def test_fewer_places_returns_all(self):
         """If fewer places than cap, return all."""
@@ -268,8 +268,8 @@ class TestRunRetriever:
         assert len(result["filtered_places"]) > 0
 
     @pytest.mark.asyncio
-    async def test_hotels_preserved_in_results(self):
-        """Hotels should always appear in filtered results."""
+    async def test_hotels_excluded_from_results(self):
+        """Hotels are excluded from retrieve_places results (HOTEL_SELECTION phase)."""
         places = [
             _make_hotel(id="h1"),
             _make_place(id="a1", interest_tags=["history"]),
@@ -279,7 +279,7 @@ class TestRunRetriever:
             result = await retrieve_places(state)
 
         categories = {p["category"] for p in result["filtered_places"]}
-        assert "hotel" in categories
+        assert "hotel" not in categories
 
     @pytest.mark.asyncio
     async def test_get_places_called_with_city_only(self):

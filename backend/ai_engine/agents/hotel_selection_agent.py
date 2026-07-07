@@ -64,7 +64,7 @@ async def search_hotels_for_trip(
 
     try:
         from app.core.database import async_session
-        from app.repositories.place_repo import PlaceRepository
+        from app.repositories.place_repository import PlaceRepository
 
         async with async_session() as session:
             repo = PlaceRepository(session)

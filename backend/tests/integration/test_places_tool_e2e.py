@@ -77,7 +77,7 @@ def seeded_db():
         )
         async_session_factory.return_value.__aexit__ = AsyncMock(return_value=False)
 
-        with patch("ai_engine.tools.places_tool.async_session", async_session_factory):
+        with patch("app.core.database.async_session", async_session_factory):
             return await get_places_for_city(city)
 
     yield query

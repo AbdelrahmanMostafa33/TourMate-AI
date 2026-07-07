@@ -1,20 +1,17 @@
-# app/repositories/profile_repo.py
+"""Repository for per-trip traveler profiles."""
 
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.profile import TripProfile
+from app.repositories.base_repository import BaseRepository
 
 
-class ProfileRepo:
+class ProfileRepository(BaseRepository):
     """Repository for trip_profiles table operations."""
-
-    def __init__(self, db_session: AsyncSession):
-        self.db = db_session
 
     async def get_by_trip_id(self, trip_id: str) -> TripProfile | None:
         """Fetch a trip profile by trip_id."""
-        result = await self.db.execute(
+        result = await self.session.execute(
             select(TripProfile).where(TripProfile.trip_id == trip_id)
         )
         return result.scalar_one_or_none()
@@ -29,6 +26,6 @@ class ProfileRepo:
             if hasattr(profile, key) and value is not None:
                 setattr(profile, key, value)
 
-        await self.db.commit()
-        await self.db.refresh(profile)
+        await self.session.commit()
+        await self.session.refresh(profile)
         return profile

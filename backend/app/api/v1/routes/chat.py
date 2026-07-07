@@ -52,6 +52,10 @@ class _BoundedSet:
 MAX_CONVERSATIONS = 10_000
 _conversations_with_itinerary_card: _BoundedSet = _BoundedSet(maxsize=MAX_CONVERSATIONS)
 
+async def _send_stale(ws_key: str, data: dict, generation: int | None) -> bool:
+    """Async wrapper: staleness-checked send. Returns False if stale."""
+    return await manager.send(ws_key, data, generation=generation)
+
 from app.core.database import get_db
 from app.core.firebase import verify_token
 from app.core.security import get_current_user
@@ -60,6 +64,7 @@ from app.models.trip import Trip
 from app.models.itinerary import Itinerary, Day, ItineraryStop
 from app.models.chat import Conversation, Message
 from app.models.profile import TripProfile
+from app.models.user import User
 from app.schemas.chat_protocol import (
     ChatCardType,
     ChatEventType,
@@ -382,22 +387,36 @@ async def get_or_create_conversation(
 
 async def get_profile_data(user_id: str, trip_id: str, db: AsyncSession) -> dict:
     """Get trip profile data for the AI pipeline."""
+    home_city_result = await db.execute(
+        select(User.home_city).where(User.user_id == user_id)
+    )
+    home_city = home_city_result.scalar_one_or_none()
+
     result  = await db.execute(
         select(TripProfile).where(TripProfile.trip_id == trip_id)
     )
     profile = result.scalar_one_or_none()
 
+    data = {"home_city": home_city}
     if not profile:
-        return {}
+        return data
 
-    return {
+    data.update({
         "budget_level":              profile.budget_level,
         "travel_style":              profile.travel_style,
         "pace":                      profile.pace,
         "interests":                 profile.interests or [],
         "food_preferences":          profile.food_preferences or [],
         "accommodation_preferences": profile.accommodation_preferences or [],
-    }
+    })
+    return data
+
+
+async def get_home_city(user_id: str, db: AsyncSession) -> Optional[str]:
+    result = await db.execute(
+        select(User.home_city).where(User.user_id == user_id)
+    )
+    return result.scalar_one_or_none()
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -416,6 +435,7 @@ async def process_message_stream(
     session_id:   Optional[str] = None,
     image_bytes:  Optional[bytes] = None,
     image_data:   Optional[str] = None,
+    connection_generation: int | None = None,
 ) -> Optional[str]:
     """Process a message with streaming token-by-token response.
 
@@ -495,8 +515,19 @@ async def process_message_stream(
     await svc.save_user_message(conversation.conversation_id, user_text, image_data=image_data)
     await db.commit()
 
+    # ── Capture generation for staleness checks during streaming ──────────
+    # Keep the lease captured by the websocket handler. Reading the current
+    # generation here would let an old handler impersonate a replacement
+    # connection after it resumes from AI/database work.
+    stream_generation = (
+        connection_generation
+        if connection_generation is not None
+        else manager.get_generation(ws_key)
+    )
+
     # ── typing ───────────────────────────────────────────────────────────
-    await manager.send(ws_key, {"type": "typing"})
+    if not await _send_stale(ws_key, {"type": "typing"}, stream_generation):
+        return ai_session_id
 
     # ── Stream AI response ───────────────────────────────────────────────
     full_response = ""
@@ -520,13 +551,13 @@ async def process_message_stream(
 
     # ── Send RESPONSE_STARTED ────────────────────────────────────────────
     _seq += 1
-    await manager.send(ws_key, build_event(
+    if not await _send_stale(ws_key, build_event(
         ChatEventType.RESPONSE_STARTED,
         sequence=_seq,
-    ))
+    ), stream_generation):
+        return ai_session_id
 
     stream_succeeded = True
-    stream_generation = manager.get_generation(ws_key)
 
     try:
         from ai_engine.conversation.orchestrator import handle_chat_stream
@@ -544,6 +575,7 @@ async def process_message_stream(
             session_id=effective_session_id,
             initial_pool_state=initial_pool_state,
             recovery_state=_recovery_state,
+            home_city=profile_data.get("home_city"),
         ):
             event_type = chunk.get("type")
 
@@ -556,21 +588,21 @@ async def process_message_stream(
                 full_response += content
                 # NEW PROTOCOL: TEXT_DELTA
                 _seq += 1
-                if not await manager.send(ws_key, build_event(
+                if not await _send_stale(ws_key, build_event(
                     ChatEventType.TEXT_DELTA,
                     sequence=_seq,
                     data={"text": content},
-                )):
+                ), stream_generation):
                     stream_succeeded = False
                     break
 
             elif event_type == "progress":
-                if not await manager.send(ws_key, chunk):
+                if not await _send_stale(ws_key, chunk, stream_generation):
                     stream_succeeded = False
                     break
 
             elif event_type == "phase":
-                if not await manager.send(ws_key, chunk):
+                if not await _send_stale(ws_key, chunk, stream_generation):
                     stream_succeeded = False
                     break
 
@@ -612,7 +644,7 @@ async def process_message_stream(
 
                     # ── NEW PROTOCOL: CARD event ─────────────────────────
                     _seq += 1
-                    if not await manager.send(ws_key, build_event(
+                    if not await _send_stale(ws_key, build_event(
                         ChatEventType.CARD,
                         sequence=_seq,
                         data={
@@ -620,7 +652,7 @@ async def process_message_stream(
                             "data": card_data,
                             "presentation": presentation,
                         },
-                    )):
+                    ), stream_generation):
                         stream_succeeded = False
                         break
 
@@ -685,15 +717,15 @@ async def process_message_stream(
         approve_action = None
         # Send negative event to client in protocol format
         _seq += 1
-        await manager.send(ws_key, build_event(
+        await _send_stale(ws_key, build_event(
             ChatEventType.TEXT_DELTA,
             sequence=_seq,
             data={"text": full_response},
-        ))
+        ), stream_generation)
 
     # ── If the stream failed (client disconnected), skip persistence ─────
     #    to avoid corrupting state for the reconnected session.
-    if not stream_succeeded:
+    if not stream_succeeded or manager.is_stale(ws_key, stream_generation):
         logger.info(
             "[ChatRoutes] Stream failed for key=%s — skipping persistence "
             "(gen=%d, current=%d)",
@@ -949,7 +981,7 @@ async def process_message_stream(
         ChatEventType.RESPONSE_COMPLETED,
         sequence=_seq,
         data=completed_data,
-    ))
+    ), generation=stream_generation)
 
     # ── Notify Flutter that trip was approved (after commit) ──────────────
     if was_approved:
@@ -957,7 +989,7 @@ async def process_message_stream(
         await manager.send(ws_key, build_event(
             ChatEventType.TRIP_APPROVED,
             sequence=_seq,
-        ))
+        ), generation=stream_generation)
 
     # ── Notify Flutter of actions ─────────────────────────────────────────
     if updated_actions:
@@ -966,12 +998,12 @@ async def process_message_stream(
             ChatEventType.ACTIONS_APPLIED,
             sequence=_seq,
             data={"actions": updated_actions},
-        ))
+        ), generation=stream_generation)
         _seq += 1
         await manager.send(ws_key, build_event(
             ChatEventType.ITINERARY_UPDATED,
             sequence=_seq,
-        ))
+        ), generation=stream_generation)
 
     return ai_session_id
 
@@ -995,7 +1027,7 @@ async def websocket_new_chat(
     user_id = user["uid"]
     ws_key  = "new_" + user_id
 
-    await manager.connect(ws_key, websocket)
+    connection_generation = await manager.connect(ws_key, websocket)
 
     try:
         trip:             Trip         = None
@@ -1004,6 +1036,7 @@ async def websocket_new_chat(
         history_list:     list         = []
         pending_messages: list         = []
         ai_session_id:    Optional[str] = None
+        profile_data["home_city"] = await get_home_city(user_id, db)
 
         while True:
             data      = await websocket.receive_json()
@@ -1033,21 +1066,20 @@ async def websocket_new_chat(
             svc = ChatService(db)
 
             if trip and conversation:
-                lock = manager.get_lock(ws_key)
-                async with lock:
-                    ai_session_id = await process_message_stream(
-                        user_text=effective_message,
-                        trip=trip,
-                        conversation=conversation,
-                        profile_data=profile_data,
-                        ws_key=ws_key,
-                        db=db,
-                        user_id=user_id,
-                        token=token,
-                        session_id=ai_session_id,
-                        image_bytes=image_bytes,
-                        image_data=image_data,
-                    )
+                ai_session_id = await process_message_stream(
+                    user_text=effective_message,
+                    trip=trip,
+                    conversation=conversation,
+                    profile_data=profile_data,
+                    ws_key=ws_key,
+                    db=db,
+                    user_id=user_id,
+                    token=token,
+                    session_id=ai_session_id,
+                    image_bytes=image_bytes,
+                    image_data=image_data,
+                    connection_generation=connection_generation,
+                )
 
                 history_list.append({"role": "user", "content": effective_message})
                 if len(history_list) > 20:
@@ -1060,7 +1092,9 @@ async def websocket_new_chat(
                 "image_data": image_data,
             })
 
-            await manager.send(ws_key, {"type": "typing"})
+            await manager.send(
+                ws_key, {"type": "typing"}, generation=connection_generation,
+            )
 
             full_response = ""
             actions       = []
@@ -1078,10 +1112,10 @@ async def websocket_new_chat(
             await manager.send(ws_key, build_event(
                 ChatEventType.RESPONSE_STARTED,
                 sequence=_new_seq,
-            ))
+            ), generation=connection_generation)
 
             stream_succeeded_new = True
-            stream_generation_new = manager.get_generation(ws_key)
+            stream_generation_new = connection_generation
 
             try:
                 from ai_engine.conversation.orchestrator import handle_chat_stream
@@ -1092,6 +1126,7 @@ async def websocket_new_chat(
                     image_bytes=image_bytes,
                     token=token,
                     session_id=ai_session_id,
+                    home_city=profile_data.get("home_city"),
                 ):
                     event_type = chunk.get("type")
 
@@ -1107,17 +1142,21 @@ async def websocket_new_chat(
                             ChatEventType.TEXT_DELTA,
                             sequence=_new_seq,
                             data={"text": content},
-                        )):
+                        ), generation=connection_generation):
                             stream_succeeded_new = False
                             break
 
                     elif event_type == "progress":
-                        if not await manager.send(ws_key, chunk):
+                        if not await manager.send(
+                            ws_key, chunk, generation=connection_generation,
+                        ):
                             stream_succeeded_new = False
                             break
 
                     elif event_type == "phase":
-                        if not await manager.send(ws_key, chunk):
+                        if not await manager.send(
+                            ws_key, chunk, generation=connection_generation,
+                        ):
                             stream_succeeded_new = False
                             break
 
@@ -1153,7 +1192,7 @@ async def websocket_new_chat(
                                     "data": card_data,
                                     "presentation": presentation,
                                 },
-                            )):
+                            ), generation=connection_generation):
                                 stream_succeeded_new = False
                                 break
 
@@ -1214,7 +1253,7 @@ async def websocket_new_chat(
                     ChatEventType.TEXT_DELTA,
                     sequence=_new_seq,
                     data={"text": full_response},
-                ))
+                ), generation=connection_generation)
 
             for action in actions:
                 if action.get("type") == "CREATE_TRIP" and not trip:
@@ -1302,13 +1341,19 @@ async def websocket_new_chat(
                                 "trip_id": trip.trip_id,
                                 "itinerary_id": created["itinerary"].itinerary_id,
                             },
-                        ))
+                        ), generation=connection_generation)
 
                         profile_data = await get_profile_data(user_id, trip.trip_id, db)
 
-                        manager.disconnect(ws_key)
+                        manager.disconnect(
+                            ws_key,
+                            websocket=websocket,
+                            generation=connection_generation,
+                        )
                         ws_key = trip.trip_id
-                        await manager.connect_existing(ws_key, websocket)
+                        connection_generation = await manager.connect_existing(
+                            ws_key, websocket,
+                        )
 
                     except Exception as create_exc:
                         logger.exception(
@@ -1319,7 +1364,7 @@ async def websocket_new_chat(
                         await manager.send(ws_key, {
                             "type": "error",
                             "data": "Failed to save trip. Please try again.",
-                        })
+                        }, generation=connection_generation)
 
                     break
 
@@ -1351,12 +1396,12 @@ async def websocket_new_chat(
                     ChatEventType.ACTIONS_APPLIED,
                     sequence=_new_seq,
                     data={"actions": updated_actions},
-                ))
+                ), generation=connection_generation)
                 _new_seq += 1
                 await manager.send(ws_key, build_event(
                     ChatEventType.ITINERARY_UPDATED,
                     sequence=_new_seq,
-                ))
+                ), generation=connection_generation)
 
             # ── Skip RESPONSE_COMPLETED if stream failed ─────────────────
             if not stream_succeeded_new:
@@ -1376,7 +1421,7 @@ async def websocket_new_chat(
                     "status": "ok",
                     "segments": response_segments_new,
                 },
-            ))
+            ), generation=connection_generation)
 
             history_list.append({"role": "user",      "content": effective_message})
             history_list.append({"role": "assistant", "content": full_response})
@@ -1384,13 +1429,17 @@ async def websocket_new_chat(
                 history_list = history_list[-20:]
 
     except WebSocketDisconnect:
-        manager.disconnect(ws_key)
+        manager.disconnect(
+            ws_key, websocket=websocket, generation=connection_generation,
+        )
     except Exception as exc:
         # Catch any unexpected runtime error (e.g. Starlette "WebSocket is not
         # connected. Need to call 'accept' first.") that would otherwise
         # propagate as an ASGI exception and crash the server process.
         logger.error("[ChatRoutes] websocket_new_chat unexpected error: %s", exc)
-        manager.disconnect(ws_key)
+        manager.disconnect(
+            ws_key, websocket=websocket, generation=connection_generation,
+        )
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -1412,8 +1461,7 @@ async def websocket_chat(
 
     user_id = user["uid"]
 
-    await manager.connect(trip_id, websocket)
-    lock = manager.get_lock(trip_id)
+    connection_generation = await manager.connect(trip_id, websocket)
 
     try:
         result = await db.execute(
@@ -1432,7 +1480,11 @@ async def websocket_chat(
         )
         trip = result.scalar_one_or_none()
         if not trip:
-            await manager.send(trip_id, {"type": "error", "data": "Trip not found"})
+            await manager.send(
+                trip_id,
+                {"type": "error", "data": "Trip not found"},
+                generation=connection_generation,
+            )
             await websocket.close(code=4004)
             return
 
@@ -1485,8 +1537,7 @@ async def websocket_chat(
         profile_data = await get_profile_data(user_id, trip.trip_id, db)
 
         if auto_msg and auto_msg.strip():
-            async with lock:
-                ai_session_id = await process_message_stream(
+            ai_session_id = await process_message_stream(
                     user_text=auto_msg.strip(),
                     trip=trip,
                     conversation=conversation,
@@ -1496,6 +1547,7 @@ async def websocket_chat(
                     user_id=user_id,
                     token=token,
                     session_id=ai_session_id,
+                    connection_generation=connection_generation,
                 )
 
         while True:
@@ -1523,8 +1575,7 @@ async def websocket_chat(
             # Use placeholder message for image-only uploads
             effective_message = user_text if user_text else "I uploaded an image for my trip."
 
-            async with lock:
-                ai_session_id = await process_message_stream(
+            ai_session_id = await process_message_stream(
                     user_text=effective_message,
                     trip=trip,
                     conversation=conversation,
@@ -1536,16 +1587,21 @@ async def websocket_chat(
                     session_id=ai_session_id,
                     image_bytes=image_bytes,
                     image_data=raw_image_data,
+                    connection_generation=connection_generation,
                 )
 
     except WebSocketDisconnect:
-        manager.disconnect(trip_id)
+        manager.disconnect(
+            trip_id, websocket=websocket, generation=connection_generation,
+        )
     except Exception as exc:
         # Catch any unexpected runtime error (e.g. Starlette "WebSocket is not
         # connected. Need to call 'accept' first.") that would otherwise
         # crash the server process.
         logger.error("[ChatRoutes] websocket_chat unexpected error: %s", exc)
-        manager.disconnect(trip_id)
+        manager.disconnect(
+            trip_id, websocket=websocket, generation=connection_generation,
+        )
 
 
 # ═════════════════════════════════════════════════════════════════════════════

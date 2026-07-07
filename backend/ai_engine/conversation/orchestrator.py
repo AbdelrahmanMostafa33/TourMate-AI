@@ -13,14 +13,9 @@ import logging
 import re
 from collections import OrderedDict
 from datetime import datetime, timezone, timedelta
-from typing import Any, Optional, Iterator, Dict
+from typing import Any, Optional, Iterator
 
 from ai_engine.constants import PLAN_GENERATION_TIMEOUT_MINUTES
-
-logger = logging.getLogger(__name__)
-
-_MAX_USER_LOCKS = 512
-_user_locks: OrderedDict[str, asyncio.Lock] = OrderedDict()
 
 # Core routing LLM that decides what the user wants (plan, clarify, chat, etc.)
 from ai_engine.conversation.message_interpreter import interpret_message
@@ -29,11 +24,8 @@ from ai_engine.conversation.message_interpreter import interpret_message
 from ai_engine.conversation.conversation_state import (
     ConversationPhase,
     ConversationState,
-    TripSlots,
 )
 
-# ── Numbered emoji for hotel selection ────────────────────────────────────
-_HOTEL_NUMBER_EMOJI = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣"]
 
 # Redis session manager (load/save conversation state per user/session)
 from ai_engine.conversation.redis_memory import get_session_manager
@@ -54,7 +46,6 @@ from ai_engine.agents.edit_classifier_agent import (
 
 # Preference Reranker Agent — interprets vibe changes and re-ranks candidates
 from ai_engine.agents.preference_reranker_agent import (
-    apply_preference_adjustments,
     interpret_preference_adjustment,
 )
 
@@ -63,7 +54,7 @@ from ai_engine.services.pool_manager import (
     merge_pool_enrichment,
     needs_database_query,
 )
-from ai_engine.tools.slot_normalizer import _ACCOMMODATION_KEYWORDS, map_accommodation_to_type
+from ai_engine.tools.slot_normalizer import map_accommodation_to_type
 from ai_engine.tools.places_tool import get_places_for_city
 
 # Direct agent imports for re-ranking (skip retrieval, go straight to rank→plan→optimize→hotel→validate)
@@ -103,12 +94,51 @@ from ai_engine.evaluation.explainability import format_full_explanation
 
 # Flight Selection Agent — conversational flight search
 from ai_engine.agents.flight_selection_agent import (
+    FlightLocationNotFound,
+    FlightSearchUnavailable,
     search_flights_for_trip,
     format_flight_options,
     extract_flight_selection,
 )
 
 # ── Shared Wrapper ────────────────────────────────────────────────────────────
+
+from ai_engine.conversation.orchestrator_response_helpers import (
+    _apply_adjustments_to_slots,
+    _available_pool,
+    _build_booking_data,
+    _build_image_review_message,
+    _build_image_review_retry_message,
+    _build_preference_summary,
+    _build_profile_from_slots,
+    _card_backed_itinerary_response,
+    _display_message_for_response,
+    _extract_warning_note,
+    _fuse_pending_image_features,
+    _image_features_have_signal,
+    _itinerary_summary,
+    _looks_like_detailed_itinerary_text,
+    _stream_text,
+)
+from ai_engine.conversation.orchestrator_rules import (
+    _apply_accommodation_change,
+    _apply_flight_change_updates,
+    _build_conversation_context,
+    _flight_change_acknowledgment,
+    _format_hotel_options,
+    _format_itinerary,
+    _is_accommodation_type_change,
+    _is_cabin_class_request,
+    _is_flight_change_request,
+    _is_star_class_request,
+    _might_need_preference_update,
+)
+
+logger = logging.getLogger(__name__)
+
+_MAX_USER_LOCKS = 512
+_user_locks: OrderedDict[str, asyncio.Lock] = OrderedDict()
+
 
 @contextlib.contextmanager
 def _track_pipeline_metrics() -> Iterator[None]:
@@ -599,7 +629,10 @@ async def _process_message_inner(
         missing = state.slots.missing_required()
         if missing:
             state.last_question_field = missing[0]
-    else:
+    elif not (
+        state.phase == ConversationPhase.FLIGHT_SELECTION
+        and action == "search_flights"
+    ):
         state.last_question_field = None
 
     response = None
@@ -621,11 +654,10 @@ async def _process_message_inner(
             state.transition_to(ConversationPhase.SLOT_FILLING)
             state.last_question_field = "interests"
             city = state.slots.destination_city or "your destination"
-            duration = f"{state.slots.duration_days}-day" if state.slots.duration_days else ""
+            duration = f"{state.slots.duration_days}-day " if state.slots.duration_days else ""
             message = (
-                f"Great, a {duration} trip to {city}! What are you interested in? "
-                f"You can tell me things like history, food, museums, shopping, "
-                f"or anything you enjoy. Or say 'surprise me' and I'll plan a well-rounded trip!"
+                f"A {duration}trip to {city} sounds fun. What do you enjoy when you travel? "
+                "Maybe history, food, or art. Or say 'surprise me' and I'll pick a mix for you."
             )
             if image_acknowledgment:
                 message = f"{image_acknowledgment} {message}"
@@ -664,7 +696,19 @@ async def _process_message_inner(
     elif action == "ask_clarification":
         if state.phase == ConversationPhase.GREETING:
             state.transition_to(ConversationPhase.SLOT_FILLING)
-        message = router_result.response
+        if (
+            state.slots.interests is None
+            and state.slots.destination_city
+            and state.slots.duration_days
+        ):
+            message = (
+                f"A {state.slots.duration_days}-day trip to {state.slots.destination_city} sounds fun. "
+                "What do you enjoy when you travel? Maybe history, food, or art. "
+                "Or say 'surprise me' and I'll pick a mix for you."
+            )
+            state.last_question_field = "interests"
+        else:
+            message = router_result.response
         if image_acknowledgment:
             message = f"{image_acknowledgment} {message}"
         response = {
@@ -751,7 +795,7 @@ async def _process_message_inner(
                 if state.itinerary and state.itinerary.get("accommodation_suggestions"):
                     final_message = _format_itinerary(state.itinerary, approved=True)
                     response = {
-                        "response_type": "itinerary",
+                          "response_type": "itinerary",
                         "message": final_message,
                         "itinerary": state.itinerary,
                         "image_features": None,
@@ -776,11 +820,17 @@ async def _process_message_inner(
         # ── First-time approval: ask about flights before hotels ──
         else:
             state.transition_to(ConversationPhase.FLIGHT_SELECTION)
-            message = (
-                f"✅ Your stops look great! Before we find you a place to stay, "
-                f"would you like to book a flight for this trip? "
-                f"Where will you be flying from?"
-            )
+            state.last_question_field = "origin_city"
+            if state.slots.origin_city:
+                message = (
+                    f"Your itinerary looks great! I have {state.slots.origin_city} saved as your home city. "
+                    "Want me to look for flights from there, choose another departure city, or skip flights?"
+                )
+            else:
+                message = (
+                    "Your itinerary looks great! Want me to look at flights too? "
+                    "If so, which city would you leave from? You can also skip flights."
+                )
             response = {
                 "response_type": "chat",
                 "message": message,
@@ -875,6 +925,19 @@ async def _process_message_inner(
 
     return response
 
+def _remove_em_dashes(value: Any) -> Any:
+    """Keep all chat text readable without em dash punctuation."""
+    if isinstance(value, str):
+        return value.replace(" — ", ", ").replace("—", ", ")
+    if isinstance(value, list):
+        return [_remove_em_dashes(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_remove_em_dashes(item) for item in value)
+    if isinstance(value, dict):
+        return {key: _remove_em_dashes(item) for key, item in value.items()}
+    return value
+
+
 def _prepare_message(user_message: Optional[str], image_features: Optional[VisionFeatures] = None) -> str:
     effective_message = (user_message or "").strip()
     if effective_message:
@@ -946,12 +1009,18 @@ async def handle_chat(
 
         return response
 
-async def handle_chat_stream(user_id, user_message, image_bytes=None, token=None, session_id=None, initial_pool_state=None, recovery_state=None):
+async def handle_chat_stream(user_id, user_message, image_bytes=None, token=None, session_id=None, initial_pool_state=None, recovery_state=None, home_city=None):
     lock = _get_user_lock(user_id)
 
     async with lock:
         manager = await get_session_manager()
         state = await manager.resume_or_create(user_id, session_id, recovery_state=recovery_state)
+        if (
+            home_city
+            and not state.slots.origin_city
+            and state.phase != ConversationPhase.FLIGHT_SELECTION
+        ):
+            state.slots.origin_city = home_city.strip()
 
         logger.info(
             "[DIAG][handle_chat_stream] ENTRY user=%s provided_session=%s recovery=%s -> "
@@ -1002,6 +1071,11 @@ async def handle_chat_stream(user_id, user_message, image_bytes=None, token=None
             remove_progress_queue(state.session_id)
 
         response = await pipeline_task
+        response = _remove_em_dashes(response)
+        state.itinerary = _remove_em_dashes(state.itinerary)
+        for history_message in state.history:
+            if history_message.role == "assistant":
+                history_message.content = _remove_em_dashes(history_message.content)
 
         # Persist state to Redis with explicit failure checking.
         # If save fails silently, the next message will NOT find this
@@ -1174,7 +1248,7 @@ def _parse_date_to_iso(date_str: str | None) -> str | None:
     """
     if not date_str:
         return None
-    date_str = date_str.strip()
+    date_str = re.sub(r"^(?:on|for)\s+", "", date_str.strip(), flags=re.IGNORECASE)
 
     # Already ISO format
     try:
@@ -1216,58 +1290,34 @@ def _parse_date_to_iso(date_str: str | None) -> str | None:
         except ValueError:
             continue
 
-    # Try month-day without year (e.g. "July 28") — use current year
-    try:
-        parsed = datetime.strptime(f"{date_str} {datetime.now().year}", "%B %d %Y")
-        return parsed.strftime("%Y-%m-%d")
-    except ValueError:
-        pass
-    try:
-        parsed = datetime.strptime(f"{date_str} {datetime.now().year}", "%b %d %Y")
-        return parsed.strftime("%Y-%m-%d")
-    except ValueError:
-        pass
+    # Try dates without a year. Choose the next occurrence, not a date that has passed.
+    today = datetime.now().date()
+    for value in (date_str, normalized):
+        for fmt in ("%B %d %Y", "%b %d %Y"):
+            for year in (today.year, today.year + 1):
+                try:
+                    parsed = datetime.strptime(f"{value} {year}", fmt)
+                except ValueError:
+                    continue
+                if parsed.date() >= today:
+                    return parsed.strftime("%Y-%m-%d")
 
-    # Try ordinal without year (e.g. "second of july") — use current year
-    try:
-        parsed = datetime.strptime(f"{normalized} {datetime.now().year}", "%B %d %Y")
-        return parsed.strftime("%Y-%m-%d")
-    except ValueError:
-        pass
-    try:
-        parsed = datetime.strptime(f"{normalized} {datetime.now().year}", "%b %d %Y")
-        return parsed.strftime("%Y-%m-%d")
-    except ValueError:
-        pass
-
-    logger.info("[DateParser] Could not parse date: %r — falling back to 30-days-from-now default", date_str)
+    logger.info("[DateParser] Could not parse date: %r", date_str)
     return None
 
 
-def _extract_departure_from_range(date_str: str | None) -> str | None:
-    """Strip a date-range suffix so the result can be parsed as a single departure date.
-
-    The LLM sometimes emits ``travel_dates`` as a range like
-    ``"2026-07-28 to 2026-07-31"`` or ``"July 28 - August 1"``.
-    This helper extracts the start date so ``_parse_date_to_iso`` can handle it.
-
-    Returns the cleaned string (unchanged if no range pattern is found).
-    """
+def _extract_date_range(date_str: str | None) -> tuple[str | None, str | None]:
+    """Return departure and optional return parts from a natural date range."""
     if not date_str:
-        return None
-    # Match: first-date SPACE (to|-|\u2013|through) SPACE rest
-    m = re.match(
-        r"^(.+?)\s+(?:to|\u2013|\u2014|-|through)\s+.+$",
+        return None, None
+    match = re.match(
+        r"^(.+?)\s+(?:to|through|returning|[-\u2013\u2014])\s+(.+)$",
         date_str.strip(),
         re.IGNORECASE,
     )
-    if m:
-        logger.info(
-            '[DateRange] Stripped range suffix from %r -- using "%s" as departure',
-            date_str, m.group(1),
-        )
-        return m.group(1).strip()
-    return date_str
+    if match:
+        return match.group(1).strip(), match.group(2).strip()
+    return date_str.strip(), None
 
 
 async def _handle_search_flights(
@@ -1281,8 +1331,8 @@ async def _handle_search_flights(
     origin = extracted.get("origin_city") or state.slots.origin_city
 
     if not origin:
-        # Ask the user for origin city
-        message = "Where will you be flying from? Please tell me your departure city."
+        state.last_question_field = "origin_city"
+        message = "Which city would you like to fly from?"
         return {
             "response_type": "chat",
             "message": message,
@@ -1337,14 +1387,15 @@ async def _handle_search_flights(
     # ── Check for departure date ────────────────────────────────────────
     travel_dates = extracted.get("travel_dates") or state.slots.travel_dates or None
     if not travel_dates:
-        trip_hint = " round-trip" if state.slots.is_round_trip else ""
-        message = (
-            f"Great, flying from {origin} to {dest}! "
-            f"What date will you be departing? "
-            f"(e.g. July 28, 2026). "
-            f"If you'd like round-trip flights, please also mention your return date "
-            f"(e.g. 'July 28, returning August 3')."
-        )
+        state.last_question_field = "travel_dates"
+        if state.slots.is_round_trip and state.slots.duration_days:
+            message = (
+                f"Your {state.slots.duration_days}-day trip means I can set your return flight "
+                f"{state.slots.duration_days} days after you leave. What departure date works for you? "
+                "If you want to come back on a different day, just tell me that date too."
+            )
+        else:
+            message = f"What date would you like to leave from {origin}?"
         return {
             "response_type": "chat",
             "message": message,
@@ -1352,27 +1403,68 @@ async def _handle_search_flights(
             "image_features": image_features,
         }
 
-    # Strip any range prefix before parsing (e.g. "2026-07-28 to 2026-07-31" → "2026-07-28")
-    travel_dates = _extract_departure_from_range(travel_dates) or travel_dates
+    departure_text, range_return_text = _extract_date_range(travel_dates)
+    departure_date = _parse_date_to_iso(departure_text)
+    if not departure_date:
+        state.slots.travel_dates = None
+        state.last_question_field = "travel_dates"
+        return {
+            "response_type": "chat",
+            "message": "I couldn't make out that departure date. What future date would you like to leave?",
+            "itinerary": state.itinerary,
+            "image_features": image_features,
+        }
 
-    # Parse date to ISO format
-    departure_date = _parse_date_to_iso(travel_dates)
+    if datetime.strptime(departure_date, "%Y-%m-%d").date() < datetime.now().date():
+        state.slots.travel_dates = None
+        state.slots.return_date = None
+        state.last_question_field = "travel_dates"
+        return {
+            "response_type": "chat",
+            "message": f"{departure_date} has already passed. What future departure date should I look for?",
+            "itinerary": state.itinerary,
+            "image_features": image_features,
+        }
 
-    # ── Auto-compute return date from departure + duration ────────────
     return_date = None
-    explicit_return_date = extracted.get("return_date")
-    if not explicit_return_date and extracted.get("is_round_trip") is None:
+    explicit_return_date = extracted.get("return_date") or range_return_text
+    if (
+        not explicit_return_date
+        and not extracted.get("travel_dates")
+        and extracted.get("is_round_trip") is None
+    ):
         explicit_return_date = state.slots.return_date
     if not state.slots.is_round_trip:
         state.slots.return_date = None
     elif explicit_return_date:
         parsed_return_date = _parse_date_to_iso(explicit_return_date)
-        return_date = parsed_return_date or explicit_return_date
+        if parsed_return_date and parsed_return_date <= departure_date and not re.search(r"\b\d{4}\b", explicit_return_date):
+            departure_year = int(departure_date[:4])
+            for year in (departure_year, departure_year + 1):
+                candidate = _parse_date_to_iso(f"{explicit_return_date} {year}")
+                if candidate and candidate > departure_date:
+                    parsed_return_date = candidate
+                    break
+        if not parsed_return_date:
+            state.last_question_field = "travel_dates"
+            return {
+                "response_type": "chat",
+                "message": "I have your departure date. What date would you like to come back?",
+                "itinerary": state.itinerary,
+                "image_features": image_features,
+            }
+        if parsed_return_date <= departure_date:
+            state.slots.return_date = None
+            state.last_question_field = "travel_dates"
+            return {
+                "response_type": "chat",
+                "message": "Your return date needs to be after your departure. What later date works for you?",
+                "itinerary": state.itinerary,
+                "image_features": image_features,
+            }
+        return_date = parsed_return_date
         state.slots.return_date = return_date
-        logger.info(
-            "[FlightSelection] Using explicit return date: %s",
-            return_date,
-        )
+        logger.info("[FlightSelection] Using explicit return date: %s", return_date)
     elif departure_date and state.slots.duration_days:
         try:
             dep = datetime.strptime(departure_date, "%Y-%m-%d")
@@ -1386,6 +1478,33 @@ async def _handle_search_flights(
         except (ValueError, TypeError):
             logger.warning("[FlightSelection] Could not compute return date from %r", departure_date)
 
+    if state.slots.is_round_trip and state.slots.duration_days:
+        if state.last_question_field == "return_date" and not explicit_return_date:
+            state.slots.return_date = None
+            state.last_question_field = "return_date"
+            return {
+                "response_type": "chat",
+                "message": "What return date would you prefer?",
+                "itinerary": state.itinerary,
+                "image_features": image_features,
+            }
+        if (
+            not explicit_return_date
+            and return_date
+            and state.last_question_field != "return_date_confirmation"
+        ):
+            state.last_question_field = "return_date_confirmation"
+            return_day = datetime.strptime(return_date, "%Y-%m-%d").strftime("%B %d, %Y").replace(" 0", " ")
+            return {
+                "response_type": "chat",
+                "message": (
+                    f"Based on your {state.slots.duration_days}-day trip, your return would be {return_day}. "
+                    "Does that work, or would you like a different return date?"
+                ),
+                "itinerary": state.itinerary,
+                "image_features": image_features,
+            }
+
     trip_type = "round-trip" if state.slots.is_round_trip else "one-way"
     cabin_label = f" ({cabin_class})" if cabin_class else ""
     return_label = f" → return {return_date}" if return_date else ""
@@ -1395,24 +1514,47 @@ async def _handle_search_flights(
         group_size, cabin_class or "any",
     )
 
-    offers = await search_flights_for_trip(
-        origin_city=origin,
-        destination_city=dest,
-        departure_date=departure_date,
-        adults=group_size,
-        cabin_class=cabin_class,
-        return_date=return_date,
-    )
+    state.slots.flight_search_results = None
+    try:
+        offers = await search_flights_for_trip(
+            origin_city=origin,
+            destination_city=dest,
+            departure_date=departure_date,
+            adults=group_size,
+            cabin_class=cabin_class,
+            return_date=return_date,
+        )
+    except FlightLocationNotFound as exc:
+        city = str(exc)
+        state.last_question_field = exc.field
+        if exc.field == "origin_city":
+            message = f"I couldn't match {city} to an airport. Which nearby city would you like to fly from?"
+        else:
+            message = f"I couldn't find an airport near {city}. Which nearby destination city should I search?"
+        return {
+            "response_type": "chat",
+            "message": message,
+            "itinerary": state.itinerary,
+            "image_features": image_features,
+        }
+    except FlightSearchUnavailable:
+        state.last_question_field = "flight_search"
+        return {
+            "response_type": "chat",
+            "message": "Flight search is having a hiccup right now. Try again in a bit, or we can move on to hotels.",
+            "itinerary": state.itinerary,
+            "image_features": image_features,
+        }
     state.slots.flight_search_results = offers
 
     if not offers:
-        filter_note = f" {cabin_class}" if cabin_class else ""
+        state.last_question_field = "travel_dates"
+        state.slots.travel_dates = None
+        state.slots.return_date = None
         message = (
-            f"I couldn't find{filter_note} {trip_type} flights from {origin} to {dest} "
-            f"on {departure_date or 'that date'}"
+            f"I couldn't find {trip_type} flights from {origin} to {dest} on {departure_date}"
             f"{f' returning {return_date}' if return_date else ''}. "
-            f"Would you like to try a different origin city, date, "
-            f"cabin class, or proceed to hotels?"
+            "Want to try another date, or shall we move on to hotels?"
         )
     else:
         flight_text = format_flight_options(offers, cabin_class_filter=cabin_class)
@@ -1721,397 +1863,6 @@ async def _run_hotel_selection_and_present(
         "accommodation_preferences": state.slots.accommodation_preferences or [],
     }
 
-
-def _card_backed_itinerary_response(response: dict) -> bool:
-    """Return True when the itinerary should be rendered as a UI card."""
-    if not response.get("itinerary"):
-        return False
-    ui = response.get("ui") or {}
-    actions = ui.get("actions", []) if isinstance(ui, dict) else []
-    return (
-        response.get("response_type") == "itinerary"
-        or "replace_itinerary_card" in actions
-    )
-
-
-def _image_features_have_signal(features) -> bool:
-    if not features:
-        return False
-    if hasattr(features, "model_dump"):
-        features = features.model_dump()
-    if not isinstance(features, dict):
-        return False
-    return (
-        features.get("confidence") in ("high", "medium")
-        and bool(features.get("interests"))
-    )
-
-
-def _build_preference_summary(slots) -> dict:
-    """Build a compact summary of user preferences for display in the pre-itinerary message."""
-    summary: Dict[str, Any] = {}
-    if slots.interests:
-        summary["interests"] = slots.interests[:5]
-    if slots.travel_style:
-        summary["travel_style"] = slots.travel_style
-    if slots.pace:
-        summary["pace"] = slots.pace
-    if slots.budget_level:
-        summary["budget_level"] = slots.budget_level
-    if slots.food_preferences:
-        summary["food_preferences"] = slots.food_preferences[:3]
-    return summary
-
-
-def _itinerary_summary(itinerary: dict, *, updated: bool = False, preference_summary: dict | None = None) -> str:
-    destination = itinerary.get("destination") or "your destination"
-    days = itinerary.get("days", [])
-    day_count = len(days) or itinerary.get("duration_days")
-    stop_count = sum(len(day.get("stops", [])) for day in days)
-
-    day_label = f"{day_count}-day " if day_count else ""
-    prefix = "Your updated" if updated else "Here is your"
-    message = f"{prefix} {day_label}{destination} itinerary."
-
-    # Add a preference summary that explains what the itinerary was based on
-    if preference_summary and not updated:
-        pref_parts = []
-        interests = preference_summary.get("interests", [])
-        style = preference_summary.get("travel_style", "")
-        pace = preference_summary.get("pace", "")
-        budget = preference_summary.get("budget_level", "")
-
-        if interests:
-            pref_parts.append(f"based on your interest in {', '.join(interests)}")
-        if style:
-            pref_parts.append(f"{style} style")
-        if pace:
-            pref_parts.append(f"at a {pace} pace")
-        if budget:
-            pref_parts.append(f"with a {budget} budget")
-
-        food_prefs = preference_summary.get("food_preferences", [])
-        if food_prefs:
-            pref_parts.append(f"with a taste for {', '.join(food_prefs)}")
-
-        if pref_parts:
-            message += f" I designed this {', '.join(pref_parts)}."
-
-    if stop_count:
-        message += f" Review the {stop_count} planned stops in the card below."
-    else:
-        message += " Review the card below."
-    return message
-
-
-def _extract_warning_note(message: str) -> str:
-    """Keep important failure notes while stripping detailed card-like text."""
-    lower = message.lower()
-    for marker in (
-        "i couldn't apply that change",
-        "i could not apply that change",
-        "note:",
-        "warning:",
-    ):
-        idx = lower.find(marker)
-        if idx >= 0:
-            return message[idx:].strip()
-    return ""
-
-
-def _looks_like_detailed_itinerary_text(message: str) -> bool:
-    lower = message.lower()
-    markers = ("day ", "where to stay", "chosen hotel", "personalized")
-    return len(message) > 300 or ("\n" in message and any(marker in lower for marker in markers))
-
-
-def _display_message_for_response(response: Optional[dict], phase_value: str) -> str:
-    """Return the text that should be streamed beside structured UI cards."""
-    if not response:
-        return "I'm here to help!"
-
-    message = response.get("message") or "I'm here to help!"
-    itinerary = response.get("itinerary") if isinstance(response.get("itinerary"), dict) else None
-    response_type = response.get("response_type")
-
-    if response.get("booking_data"):
-        if response_type == "booking_confirmed":
-            return "Your trip is confirmed. You can proceed to payment through the app."
-        return "Your trip is all set. Choose whether to pay now or book later."
-
-    flight_results = response.get("flight_search_results") or []
-    if flight_results:
-        count = len(flight_results)
-        option_label = "option" if count == 1 else "options"
-        trip_type = response.get("trip_type")
-        depart = response.get("departure_date")
-        ret = response.get("return_date")
-        if trip_type or depart:
-            parts = [f"I found {count} {trip_type or 'flight'} {option_label}"]
-            if depart:
-                parts.append(f"departing {depart}")
-                if ret:
-                    parts.append(f"returning {ret}")
-                elif trip_type == "one-way":
-                    parts.append("(one-way)")
-            parts.append("Choose one from the card below.")
-            return " · ".join(parts)
-        return f"I found {count} flight {option_label}. Choose one from the card below."
-
-    if itinerary and phase_value == ConversationPhase.HOTEL_SELECTION.value:
-        hotels = itinerary.get("accommodation_suggestions", [])
-        if hotels:
-            count = len(hotels)
-            option_label = "option" if count == 1 else "options"
-            return f"I found {count} hotel {option_label}. Choose one from the card below."
-
-    if itinerary and _card_backed_itinerary_response(response):
-        warning = _extract_warning_note(message)
-        if warning:
-            return f"I kept the itinerary card below unchanged. {warning}"
-        if not _looks_like_detailed_itinerary_text(message):
-            return message
-        updated = "updated" in message.lower()
-        return _itinerary_summary(itinerary, updated=updated, preference_summary=response.get("preference_summary"))
-
-    if _image_features_have_signal(response.get("image_features")):
-        return "I analyzed your photo and found travel preferences you can review below."
-
-    return message
-
-
-async def _stream_text(text: str):
-    lines = text.split("\n")
-    for i, line in enumerate(lines):
-        # Preserve leading whitespace for indentation
-        leading = len(line) - len(line.lstrip())
-        indent = line[:leading]
-        words = line.strip().split()
-        for j, word in enumerate(words):
-            content = (indent if j == 0 else "") + word + " "
-            yield {"type": "text", "content": content}
-        if i < len(lines) - 1:
-            yield {"type": "text", "content": "\n"}
-
-
-# ── Image Review Helpers ─────────────────────────────────────────────────────
-
-
-def _build_image_review_message(features) -> str:
-    """Build a detailed image review message showing what was extracted.
-
-    Shows interests, food_preferences, environment_type, and vibe.
-    Does NOT show pace, budget_level, or travel_style per user request.
-    """
-    bits = []
-    if features.interests:
-        bits.append(f"• You seem interested in: **{', '.join(features.interests[:5])}**")
-    if features.food_preferences:
-        bits.append(f"• You might enjoy: **{', '.join(features.food_preferences[:3])}** cuisine")
-    if features.environment_type:
-        bits.append(f"• The setting looks like: **{features.environment_type}**")
-    if features.vibe:
-        bits.append(f"• Overall vibe: *\"{features.vibe}\"*")
-
-    if not bits:
-        return (
-            "I've analyzed your photo, but I couldn't identify specific travel preferences "
-            "from it. Would you like to tell me what kind of trip you're looking for, "
-            "or would you like to try uploading a different photo?"
-        )
-
-    message = "I've analyzed your photo! Here's what stands out:\n\n"
-    message += "\n".join(bits)
-    message += (
-        "\n\nWould you like me to plan a trip based on these preferences? "
-        "Just say **'yes'** to go ahead, **'no thanks'** to start fresh, "
-        "or tell me what you'd like to change."
-    )
-    return message
-
-
-def _build_image_review_retry_message(pending: dict) -> str:
-    """Build a retry message when the user's response is unclear."""
-    bits = []
-    interests = pending.get("interests", [])
-    food_prefs = pending.get("food_preferences", [])
-    env = pending.get("environment_type")
-    vibe = pending.get("vibe")
-
-    if interests:
-        bits.append(f"interested in {', '.join(interests[:5])}")
-    if food_prefs:
-        bits.append(f"enjoying {', '.join(food_prefs[:3])} cuisine")
-    if env:
-        bits.append(f"a {env} setting")
-    if vibe:
-        bits.append(f'a "{vibe}" vibe')
-
-    hint = ", ".join(bits) if bits else "some preferences from your photo"
-
-    return (
-        f"I'm not sure if that's a yes or no. Based on your photo, I noticed you seem "
-        f"{hint}. "
-        f"Would you like me to plan a trip based on these preferences? "
-        f"Just say **'yes'** to go ahead, **'no thanks'** to start fresh, "
-        f"or tell me what you'd like to change."
-    )
-
-
-def _fuse_pending_image_features(state, pending: dict) -> None:
-    """Merge stored VisionFeatures dict into the conversation state slots.
-
-    This is called when the user confirms the image review, fusing the
-    extracted preferences (interests, food, travel_style, pace, budget)
-    into the trip slots so downstream planning uses them.
-    """
-    # ── Merge interests (union, no duplicates) ─────────────────────────────
-    img_interests = pending.get("interests", [])
-    if img_interests:
-        existing = state.slots.interests or []
-        existing_lower = {i.lower() for i in existing}
-        for interest in img_interests:
-            if interest.lower() not in existing_lower:
-                existing.append(interest)
-                existing_lower.add(interest.lower())
-        state.slots.interests = existing
-
-    # ── Merge food preferences (union, no duplicates) ──────────────────────
-    img_food = pending.get("food_preferences", [])
-    if img_food:
-        existing = state.slots.food_preferences or []
-        existing_lower = {f.lower() for f in existing}
-        for pref in img_food:
-            if pref.lower() not in existing_lower:
-                existing.append(pref)
-                existing_lower.add(pref.lower())
-        state.slots.food_preferences = existing
-
-    # ── Merge scalar fields (only if image provides a non-None value) ─────────
-    scalar_map = {
-        "travel_style": "travel_style",
-        "pace": "pace",
-        "budget_level": "budget_level",
-    }
-    for img_key, slot_attr in scalar_map.items():
-        val = pending.get(img_key)
-        if val is not None and not getattr(state.slots, slot_attr, None):
-            setattr(state.slots, slot_attr, val)
-
-    logger.info(
-        "[ImageReview] Fused pending image features: %d interests, %d food_prefs, "
-        "style=%s, pace=%s, budget=%s",
-        len(img_interests),
-        len(img_food),
-        pending.get("travel_style"),
-        pending.get("pace"),
-        pending.get("budget_level"),
-    )
-
-
-def _build_booking_data(state: ConversationState) -> dict:
-    itinerary = state.itinerary or {}
-    selected_hotel = itinerary.get("selected_hotel", {})
-    flight = state.slots.selected_flight_offer
-
-    flight_cost = 0.0
-    flight_currency = "USD"
-    if flight:
-        try:
-            flight_cost = float(flight.get("total_price", 0))
-        except (ValueError, TypeError):
-            flight_cost = 0.0
-        flight_currency = flight.get("currency", "USD") or "USD"
-
-    hotel_cost = 0.0
-    if selected_hotel:
-        try:
-            hotel_cost = float(selected_hotel.get("nightly_rate", 0))
-        except (ValueError, TypeError):
-            hotel_cost = 0.0
-        if state.slots.duration_days and hotel_cost > 0:
-            hotel_cost = hotel_cost * state.slots.duration_days
-
-    currency = flight_currency if flight else "USD"
-
-    return {
-        "flight": {
-            "selected": flight is not None,
-            "airline": flight.get("airline_name", flight.get("airline_code", "")) if flight else None,
-            "flight_number": flight.get("flight_number", "") if flight else None,
-            "origin_iata": flight.get("origin_iata", "") if flight else None,
-            "destination_iata": flight.get("destination_iata", "") if flight else None,
-            "departure_at": flight.get("departure_at_formatted", "") if flight else None,
-            "arrival_at": flight.get("arrival_at_formatted", "") if flight else None,
-            "price": flight_cost,
-            "currency": flight_currency,
-        } if flight else None,
-        "hotel": {
-            "selected": bool(selected_hotel),
-            "name": selected_hotel.get("name", ""),
-            "rating": selected_hotel.get("rating", 0),
-            "nightly_rate": selected_hotel.get("nightly_rate", 0),
-            "total_cost": hotel_cost,
-            "currency": currency,
-            "place_id": selected_hotel.get("id", ""),
-        } if selected_hotel else None,
-        "trip_summary": {
-            "destination": state.slots.destination_city or "",
-            "duration_days": state.slots.duration_days or 0,
-            "travelers": state.slots.group_size or 1,
-            "origin_city": state.slots.origin_city or "",
-        },
-        "pricing": {
-            "flight_cost": flight_cost,
-            "hotel_cost": hotel_cost,
-            "total_estimated": round(flight_cost + hotel_cost, 2),
-            "currency": currency,
-        },
-        "trip_id": state.trip_id,
-        "has_flight": flight is not None,
-        "has_hotel": bool(selected_hotel),
-    }
-
-def _build_profile_from_slots(slots: TripSlots, trip_id: str) -> dict:
-    from ai_engine.graph.state import TripProfile
-    return TripProfile(
-        profile_id=None,
-        trip_id=trip_id,
-        budget_level=slots.budget_level,
-        travel_style=slots.travel_style,
-        pace=slots.pace,
-        interests=slots.interests or [],
-        food_preferences=slots.food_preferences or [],
-        accommodation_preferences=slots.accommodation_preferences or [],
-        preferred_hotel_star_class=slots.preferred_hotel_star_class,
-        generated_at=None,
-        updated_at=None,
-    )
-
-def _available_pool(state: ConversationState) -> list[dict]:
-    """Return the richest place pool available for edits."""
-    if state.filtered_places:
-        return state.filtered_places
-    return state.candidate_places or []
-
-def _apply_adjustments_to_slots(state: ConversationState, adjustments: dict) -> dict:
-    """Apply preference adjustments to trip slots and return updated preferences."""
-    updated = apply_preference_adjustments(state.slots, adjustments)
-
-    if adjustments.get("budget_level"):
-        state.slots.budget_level = adjustments["budget_level"]
-    if adjustments.get("travel_style"):
-        state.slots.travel_style = adjustments["travel_style"]
-    if adjustments.get("pace"):
-        state.slots.pace = adjustments["pace"]
-    if updated.get("interests") is not None:
-        state.slots.interests = updated["interests"]
-    if updated.get("food_preferences") is not None:
-        state.slots.food_preferences = updated["food_preferences"]
-    if updated.get("accommodation_preferences") is not None:
-        state.slots.accommodation_preferences = updated["accommodation_preferences"]
-
-    return updated
 
 def _detect_affected_days(original: dict, modified: dict) -> list[int]:
     """Return day numbers whose stop lists changed."""
@@ -2470,551 +2221,6 @@ async def _enrich_candidate_pool_by_category(modification_request: str, destinat
     logger.info("[EnrichPool] Added %d new '%s' places to pool (total: %d)", len(new_places), label, len(enriched))
     return enriched
 
-def _build_conversation_context(state) -> str:
-    """Build a compact conversation history for the LLM.
-
-    Limited to the last 10 messages to cap token consumption.
-    Each message is truncated to 150 characters.
-    """
-    lines = []
-    for msg in (state.history or [])[-10:]:
-        role = msg.role.capitalize()
-        content = (msg.content or "")[:150]
-        lines.append(f"{role}: {content}")
-    return "\n".join(lines)
-
-def _apply_accommodation_change(slots, new_type: str, star_class: int | None = None) -> None:
-    """Apply accommodation type change with add/remove semantics.
-
-    Adds the new type to existing preferences without removing old ones,
-    so preferences accumulate over time rather than being overwritten.
-    Also sets preferred_hotel_star_class if provided.
-    """
-    current = list(slots.accommodation_preferences or [])
-    if new_type and new_type not in current:
-        current.append(new_type)
-    slots.accommodation_preferences = current
-    if star_class is not None:
-        slots.preferred_hotel_star_class = star_class
-    logger.info(
-        "[DEBUG_HOTEL_CARD] _apply_accommodation_change: new_type=%s star_class=%s result_prefs=%s",
-        new_type, star_class, slots.accommodation_preferences,
-    )
-
-def _is_flight_change_request(message: str, extracted: dict) -> dict | None:
-    """Detect trip-type/date edits for the existing flight-selection workflow.
-
-    Returns a dict of slot updates to apply, or None if the message does not
-    look like a flight edit. Dates are never parsed here; the interpreter owns
-    date extraction and passes them through ``extracted``.
-    """
-    msg_lower = message.lower()
-    if not msg_lower:
-        return None
-
-    extracted = extracted or {}
-    updates: dict = {}
-
-    one_way_patterns = [
-        r"\bone[-\s]?way\b",
-        r"\bsingle flight\b",
-        r"\bsingle ticket\b",
-        r"\bno return(?: flight| ticket)?\b",
-        r"\bwithout (?:a )?return(?: flight| ticket)?\b",
-        r"\bskip (?:the )?return(?: flight)?\b",
-        r"\bdo(?:n't| not) need (?:a )?return(?: flight| ticket)?\b",
-        r"\bnot (?:a )?round[-\s]?trip\b",
-        r"\bjust (?:the )?(?:outbound|departure)(?: flight)?\b",
-        r"\bonly (?:the )?(?:outbound|departure)(?: flight)?\b",
-    ]
-    round_trip_patterns = [
-        r"\bround[-\s]?trip\b",
-        r"\breturn flight\b",
-        r"\breturn ticket\b",
-        r"\bboth ways\b",
-        r"\bthere and back\b",
-        r"\bwith (?:a )?return(?: flight| ticket)?\b",
-        r"\badd (?:a )?return(?: flight| ticket)?\b",
-        r"\binclude (?:a )?return(?: flight| ticket)?\b",
-        r"\bneed (?:a )?return(?: flight| ticket)?\b",
-    ]
-
-    one_way_change = any(re.search(pattern, msg_lower) for pattern in one_way_patterns)
-    round_trip_change = any(re.search(pattern, msg_lower) for pattern in round_trip_patterns)
-
-    return_date_context = any(kw in msg_lower for kw in (
-        "return date",
-        "different return",
-        "new return",
-        "change my return",
-        "change the return",
-        "push back my return",
-        "move my return",
-        "returning",
-        "come back",
-        "coming back",
-        "fly back",
-        "flight back",
-        "back home",
-    ))
-    departure_date_context = any(kw in msg_lower for kw in (
-        "departure date",
-        "departing",
-        "depart on",
-        "leave on",
-        "leaving on",
-        "fly out",
-        "outbound date",
-        "travel date",
-        "flight date",
-    ))
-    date_change_context = departure_date_context and any(kw in msg_lower for kw in (
-        "actually",
-        "change",
-        "different",
-        "instead",
-        "move",
-        "new",
-        "push",
-        "switch",
-        "update",
-    ))
-
-    if one_way_change:
-        updates["is_round_trip"] = False
-    elif round_trip_change:
-        updates["is_round_trip"] = True
-
-    if not one_way_change:
-        extracted_round_trip = extracted.get("is_round_trip")
-        if extracted_round_trip is not None and (round_trip_change or return_date_context):
-            updates["is_round_trip"] = extracted_round_trip
-
-        return_date = extracted.get("return_date")
-        if return_date and (return_date_context or round_trip_change):
-            updates["is_round_trip"] = True
-            updates["return_date"] = return_date
-
-    travel_dates = extracted.get("travel_dates")
-    if travel_dates and date_change_context:
-        updates["travel_dates"] = travel_dates
-
-    if not updates:
-        return None
-
-    logger.info(
-        "[FlightChangeRequest] Detected flight change updates=%s in '%s'",
-        updates, message[:60],
-    )
-    return updates
-
-def _apply_flight_change_updates(state: ConversationState, updates: dict) -> None:
-    """Apply flight edit slot updates and clear stale round-trip state."""
-    travel_dates = updates.get("travel_dates")
-    if travel_dates:
-        state.slots.travel_dates = travel_dates
-
-    if updates.get("is_round_trip") is False:
-        state.slots.is_round_trip = False
-        if state.slots.return_date:
-            logger.info(
-                "[FlightChangeRequest] Clearing return date for one-way flight: %s",
-                state.slots.return_date,
-            )
-        state.slots.return_date = None
-        return
-
-    if "is_round_trip" in updates:
-        state.slots.is_round_trip = updates["is_round_trip"]
-
-    return_date = updates.get("return_date")
-    if return_date:
-        state.slots.return_date = return_date
-        state.slots.is_round_trip = True
-
-def _flight_change_acknowledgment(updates: dict) -> str:
-    """Build a short acknowledgement to prefix the refreshed flight search."""
-    if updates.get("is_round_trip") is False:
-        return "Got it - switching to one-way."
-    if updates.get("return_date"):
-        return f"Got it - updating the return date to {updates['return_date']}."
-    if updates.get("is_round_trip") is True:
-        return "Got it - switching to round-trip."
-    if updates.get("travel_dates"):
-        return "Got it - updating the flight date."
-    return "Got it - updating the flight search."
-
-def _is_cabin_class_request(modification_request: str) -> str | None:
-    """Detect if the user is asking for a specific cabin class during flight selection.
-
-    Returns the normalized cabin class (e.g. 'FIRST', 'BUSINESS', 'PREMIUM_ECONOMY',
-    'ECONOMY') if a cabin class request is detected, or None otherwise.
-
-    This intercepts phrases like "first class flights", "business class",
-    "premium economy", etc. during FLIGHT_SELECTION, so they aren't misrouted
-    as selecting the first flight option (number 1).
-    """
-    msg_lower = modification_request.lower()
-
-    # Check for explicit cabin class keywords with context words.
-    # These patterns indicate the user wants a *type* of flight, not a flight number.
-    # The presence of "class", "flights", "tickets", "seats", or "cabin" alongside
-    # a class keyword strongly suggests a cabin class request.
-    has_travel_context = any(kw in msg_lower for kw in (
-        "class", "flights", "flight", "tickets", "seats", "cabin",
-        "premium", "business", "economy", "coach", "first",
-        "provide", "show", "give me", "i want", "change to",
-        "let it be", "make it", "switch to",
-        "upgrade", "downgrade",
-    ))
-
-    if not has_travel_context:
-        return None
-
-    # Detect specific cabin class phrases (longest-first to avoid short-circuit).
-    # Only explicit compound phrases are matched — bare keywords like "first"
-    # are NOT included to avoid false positives on selection phrases like
-    # "I want the first one" (which means flight #1, not FIRST class).
-    cabin_patterns = [
-        # Longest compound phrases first (checked before shorter substrings)
-        ("premium economy", "PREMIUM_ECONOMY"),
-        ("premium-economy", "PREMIUM_ECONOMY"),
-        ("first class", "FIRST"),
-        ("first-class", "FIRST"),
-        ("1st class", "FIRST"),
-        ("business class", "BUSINESS"),
-        ("business-class", "BUSINESS"),
-        ("economy class", "ECONOMY"),
-        ("economy-class", "ECONOMY"),
-        # Common phrasings without the word "class" (e.g. "economy flights")
-        ("economy flights", "ECONOMY"),
-        ("economy tickets", "ECONOMY"),
-        ("economy seats", "ECONOMY"),
-        ("business flights", "BUSINESS"),
-        ("business tickets", "BUSINESS"),
-        ("coach flights", "ECONOMY"),
-        ("coach tickets", "ECONOMY"),
-        ("coach seats", "ECONOMY"),
-    ]
-
-    for keyword, cabin_type in cabin_patterns:
-        if keyword in msg_lower:
-            logger.info(
-                "[CabinClassRequest] Detected cabin class: %s in '%s'",
-                cabin_type, modification_request[:60],
-            )
-            return cabin_type
-
-    return None
-
-def _might_need_preference_update(classification: dict) -> bool:
-    """Check if the edit classification could potentially need preference adjustment.
-
-    REGENERATE edits go straight to the full pipeline, so preference
-    adjustment is never needed.  All other edit types (preference_edit,
-    surgical, unknown) may benefit from having adjustments pre-computed.
-    """
-    edit_type = (classification.get("edit_type") or "").upper()
-    return edit_type != "REGENERATE"
-
-def _is_star_class_request(modification_request: str) -> int | None:
-    """Detect if the user is asking for a specific hotel star class.
-
-    Returns the star class (1-5) if detected, or None otherwise.
-    This intercepts phrases like "4-star hotels", "5 star", "four star", etc.
-    during hotelling, without triggering a false accommodation type change.
-
-    Modeled after _is_cabin_class_request for flight cabin class detection.
-    """
-    msg_lower = modification_request.lower()
-
-    # Check for digit-star patterns: "4-star", "5 star", "3-star", etc.
-    star_match = re.search(r'(\d+)\s*-?\s*star', msg_lower)
-    if star_match:
-        try:
-            star_class = int(star_match.group(1))
-            if 1 <= star_class <= 5:
-                logger.info(
-                    "[StarClassRequest] Detected star class: %d-star in '%s'",
-                    star_class, modification_request[:60],
-                )
-                return star_class
-        except (ValueError, TypeError):
-            pass
-
-    # Check for word patterns: "four star", "five star", "three star"
-    word_patterns = {
-        "four star": 4, "five star": 5, "three star": 3,
-        "four-star": 4, "five-star": 5, "three-star": 3,
-    }
-    for phrase, star_class in word_patterns.items():
-        if phrase in msg_lower:
-            logger.info(
-                "[StarClassRequest] Detected star class: %d-star (word) in '%s'",
-                star_class, modification_request[:60],
-            )
-            return star_class
-
-    return None
-
-
-def _is_accommodation_type_change(modification_request: str, current_preferences: list[str] | None = None) -> tuple[str | None, int | None]:
-    """Detect if the user is asking to change accommodation type (e.g. 'resorts instead of hotels').
-
-    Returns a tuple of (accommodation_type, star_class).
-    accommodation_type is a canonical type string (e.g. 'resort', 'hostel', 'luxury', 'hotel')
-    or None if no type change is detected.
-    star_class is an int (1-5) if a star class change is detected, or None otherwise.
-    """
-    msg_lower = modification_request.lower()
-
-    # Patterns that indicate an accommodation type change:
-    # "provide resorts instead of hotels"
-    # "switch to resorts"
-    # "change to luxury hotels"
-    # "use hostels instead"
-    # "replace with resorts"
-    # "resorts instead"
-    # "i want resorts"
-    # "give me resorts"
-
-    # Use the standalone _is_star_class_request for star class detection
-    star_class = _is_star_class_request(modification_request)
-
-    # Check for "instead of" / "instead" patterns
-    has_instead = "instead" in msg_lower
-    has_switch = any(kw in msg_lower for kw in ("switch to", "change to", "replace with", "use "))
-    has_want = any(kw in msg_lower for kw in (
-        "i want ", "give me ", "provide ", "show me ",
-        "let it be ", "i'd like ", "i would like ",
-        "prefer ", "make it ",
-    ))
-
-    # Also treat bare star class mentions as changes (e.g. "4-star hotels" with no switch keyword)
-    if star_class is not None:
-        has_want = True  # A star class mention implies intent
-
-    if not (has_instead or has_switch or has_want):
-        return None, None
-
-    # Extract the accommodation type keyword mentioned
-    # Use word-boundary matching and break on FIRST match since
-    # _ACCOMMODATION_KEYWORDS lists specific phrases first.
-    # This ensures "boutique hotel" -> luxury (not overwritten by "hotel").
-    matched_type = None
-    for keyword, acc_type in _ACCOMMODATION_KEYWORDS:
-        if keyword in msg_lower:
-            matched_type = acc_type
-            break
-
-    # Skip no-op type matches
-    # If the matched accommodation type is already in the user's current
-    # preferences, don't treat it as a change.  This prevents false positives
-    # like "4-star hotels" triggering a "hotel" type change when the user
-    # already prefers hotels.
-    if matched_type and current_preferences:
-        if matched_type in current_preferences:
-            logger.info(
-                "[AccommodationTypeChange] Skipping no-op type '%s' "
-                "(already in current preferences: %s)",
-                matched_type, current_preferences,
-            )
-            matched_type = None
-
-    if matched_type:
-        logger.info(
-            "[AccommodationTypeChange] Detected accommodation type change: %s in '%s'",
-            matched_type, modification_request[:60],
-        )
-    return matched_type, star_class
-
-def _format_hotel_options(itinerary: dict) -> str:
-    """Format hotel suggestions as numbered options for user selection."""
-    hotels = itinerary.get("accommodation_suggestions", [])
-    if not hotels:
-        return "No hotel options available."
-
-    lines = []
-    for i, hotel in enumerate(hotels):
-        num_emoji = _HOTEL_NUMBER_EMOJI[i] if i < len(_HOTEL_NUMBER_EMOJI) else f"{i + 1}."
-        name = hotel.get("name", "Unknown")
-        rating = hotel.get("rating", 0)
-        acc_type = hotel.get("accommodation_type", "")
-        sub_cat = hotel.get("sub_category", "")
-        amenities = hotel.get("amenities", [])
-        address = hotel.get("address", "")
-        maps_link = hotel.get("maps_link", "")
-        why = hotel.get("why_recommended", "")
-
-        type_label = sub_cat.title() if sub_cat else (acc_type.capitalize() if acc_type else "Hotel")
-        star_count = min(round(rating or 0), 5)
-        stars_str = "⭐" * star_count
-
-        lines.append(f"{num_emoji} **{name}** ({type_label})")
-        if rating:
-            lines.append(f"   {stars_str} {rating}/5")
-        if amenities:
-            am_str = ", ".join(a.capitalize() for a in amenities[:6])
-            if len(amenities) > 6:
-                am_str += f" +{len(amenities) - 6} more"
-            lines.append(f"   🏷 {am_str}")
-        if address:
-            lines.append(f"   📍 {address[:70]}")
-        if maps_link:
-            lines.append(f"   🗺 {maps_link[:80]}")
-        if why:
-            lines.append(f"   💡 {why[:150]}")
-        lines.append("")
-
-    return "\n".join(lines)
-
-def _format_itinerary(itinerary: dict, approved: bool = False) -> str:
-    if not itinerary:
-        return "I wasn't able to generate a complete itinerary. Please try again."
-
-    lines = []
-    destination = itinerary.get("destination", "your destination")
-    days = itinerary.get("days", [])
-    hotels = itinerary.get("accommodation_suggestions", [])
-    selected_hotel = itinerary.get("selected_hotel")
-
-    if approved:
-        lines.append(f"✅ Your trip to {destination} has been approved!")
-        lines.append("")
-        if selected_hotel:
-            lines.append(f"🏨 Chosen Hotel: {selected_hotel.get('name', 'Selected')}")
-            lines.append("")
-    else:
-        lines.append(f"✨ Here's your personalized {len(days)}-day itinerary for {destination}!")
-        lines.append("")
-
-    # Always show the day-by-day stops
-    for day in days:
-        day_num = day.get("day_number", "?")
-        theme = day.get("theme", "")
-        stops = day.get("stops", [])
-
-        header = f"🗓 Day {day_num}"
-        if theme:
-            header += f" — {theme}"
-        lines.append(header)
-
-        for idx, stop in enumerate(stops, 1):
-            name = stop.get("name", "Unknown")
-            time_slot = stop.get("suggested_time_of_day", "")
-            duration = stop.get("estimated_duration_minutes", 0)
-            why = stop.get("why_recommended", "")
-            rating = stop.get("rating")
-            cat = stop.get("category", "")
-            sub_cat = stop.get("sub_category", "")
-            
-            cuisine = stop.get("cuisine_type", "")
-            address = stop.get("address", "")
-            maps_link = stop.get("maps_link", "")
-            review_count = stop.get("review_count")
-            price_level = stop.get("price_level")
-            entry_fee = stop.get("entry_fee")
-            hours = stop.get("hours") or stop.get("opening_hours", {})
-
-            time_emoji = {"morning": "🌅", "afternoon": "☀️", "evening": "🌙"}.get(time_slot, "📍")
-            time_label = time_slot.capitalize() if time_slot else ""
-
-            parts = [f"  {time_emoji} {name}"]
-            if time_label:
-                parts.append(f"({time_label})")
-            if duration:
-                parts.append(f"{duration} min")
-            lines.append(" • ".join(parts))
-
-            detail_bits = []
-            # Show sub_category first (more specific than category)
-            label = sub_cat.title() if sub_cat else (cat.title() if cat else "")
-            if label:
-                detail_bits.append(label)
-            if rating:
-                rating_str = f"⭐ {rating}"
-                if review_count:
-                    rating_str += f" ({review_count:,} reviews)"
-                detail_bits.append(rating_str)
-            elif review_count:
-                detail_bits.append(f"({review_count:,} reviews)")
-            # Show cuisine type for restaurants
-            if cuisine and cat == "restaurant":
-                detail_bits.append(f"🍲 {cuisine}")
-
-            if price_level:
-                detail_bits.append(f"💰 {price_level}")
-            if entry_fee:
-                detail_bits.append(f"🎟 {entry_fee}")
-            if detail_bits:
-                sep = " · "
-                lines.append(f"      {sep.join(detail_bits)}")
-
-            # Extra details on their own lines
-            if hours and isinstance(hours, dict):
-                first_hour = next(iter(hours.values()), "")
-                if first_hour:
-                    lines.append(f"      🕐 {first_hour[:60]}")
-            elif hours and isinstance(hours, str):
-                lines.append(f"      🕐 {hours[:60]}")
-            if address:
-                lines.append(f"      📍 {address[:80]}")
-            if maps_link:
-                short_link = maps_link[:80] + "..." if len(maps_link) > 80 else maps_link
-                lines.append(f"      🗺 {short_link}")
-            if why:
-                lines.append(f"      💡 {why}")
-
-        lines.append("")        # Hotels section
-    if hotels:
-        lines.append("🏨 Where to Stay")
-        for hotel in hotels:
-            name = hotel.get("name", "Unknown")
-            acc_type = hotel.get("accommodation_type", "")
-            sub_cat = hotel.get("sub_category", "")
-            rating = hotel.get("rating", 0)
-            amenities = hotel.get("amenities", [])
-            address = hotel.get("address", "")
-            maps_link = hotel.get("maps_link", "")
-            why = hotel.get("why_recommended", "")
-            review_count = hotel.get("review_count")
-            is_selected = selected_hotel and hotel.get("id") == selected_hotel.get("id")
-
-            type_label = sub_cat.title() if sub_cat else (acc_type.capitalize() if acc_type else "")
-            star_count = min(round(rating or 0), 5)
-            stars_str = "⭐" * star_count if star_count > 0 else ""
-
-            # Mark selected hotel with a checkmark
-            prefix = "  ✅ " if is_selected else "  • "
-            line = f"{prefix}{name}"
-            if type_label:
-                line += f" ({type_label})"
-            if rating:
-                line += f" {stars_str} {rating}"
-            if review_count:
-                line += f" ({review_count:,} reviews)"
-            lines.append(line)
-
-            if amenities:
-                am_str = ", ".join(a.capitalize() for a in amenities[:6])
-                if len(amenities) > 6:
-                    am_str += f" +{len(amenities) - 6} more"
-                lines.append(f"      🏷 {am_str}")
-            if address:
-                lines.append(f"      📍 {address[:60]}")
-            if maps_link:
-                short_link = maps_link[:70] + "..." if len(maps_link) > 70 else maps_link
-                lines.append(f"      🗺 {short_link}")
-            if why:
-                lines.append(f"      💡 {why}")
-
-    lines.append("")
-    if not approved:
-        lines.append("💡 You can ask me to modify any part of this itinerary, or say 'approve' to save it!")
-    return "\n".join(lines)
-
-@traced(name="modify_itinerary", tags=["conversation", "modify"], metadata={"component": "orchestrator"})
-
 def _extract_adjustments_from_classification(classification: dict) -> dict:
     """Extract preference adjustment fields from the edit classification.
 
@@ -3069,6 +2275,7 @@ def _extract_adjustments_from_classification(classification: dict) -> dict:
     return adjustments
 
 
+@traced(name="modify_itinerary", tags=["conversation", "modify"], metadata={"component": "orchestrator"})
 async def _handle_modify_itinerary(
     user_id: str,
     state: ConversationState,
@@ -3714,7 +2921,7 @@ async def _handle_plan_trip(user_id, user_message, extracted, image_features, to
         agent_metrics_summary = agent_metrics.get_summary()
 
         return {
-            "response_type": "itinerary",
+            "response_type": "itinerary" if optimized else "clarification",
             "message": message,
             "itinerary": optimized,
             "profile": profile_dict,

@@ -19,7 +19,7 @@ from pydantic import ValidationError
 
 from app.schemas.place_search import PlaceSearchRequest, PlaceSearchResponse, VALID_CATEGORIES
 from app.models.enums import PlaceCategory
-from app.repositories.place_repo import PlaceRepository, VALID_SORT_FIELDS
+from app.repositories.place_repository import PlaceRepository, VALID_SORT_FIELDS
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -388,7 +388,7 @@ class TestPlaceSearchService:
 
     @pytest.mark.asyncio
     async def test_search_places_returns_expected_structure(self):
-        from app.services.places_service import PlaceSearchService
+        from app.services.place_search_service import PlaceSearchService
 
         mock_repo = AsyncMock()
         mock_repo.search_places.return_value = ([{"id": "p1"}], 1)
@@ -404,25 +404,25 @@ class TestPlaceSearchService:
 
     @pytest.mark.asyncio
     async def test_get_places_for_city_with_interests_filters(self):
-        from app.services.places_service import PlaceSearchService
+        from app.services.place_search_service import PlaceSearchService
 
         mock_repo = AsyncMock()
         mock_repo.get_places_by_city.return_value = [
-            {"id": "p1", "category": "hotel", "interest_tags": ["spa"], "name": "Hotel"},
-            {"id": "p2", "category": "attraction", "interest_tags": ["history"], "name": "Museum"},
+            {"id": "p1", "category": "hotel", "sub_category": "hotel", "cuisine_type": "", "name": "Hotel"},
+            {"id": "p2", "category": "attraction", "sub_category": "Historical landmark", "cuisine_type": "", "name": "Museum"},
         ]
 
         service = PlaceSearchService(db=MagicMock())
         service.repo = mock_repo
 
         result = await service.get_places_for_city("Cairo", interests=["history"])
-        # Service checks p["category"] in interests_set — "attraction" not in {"history"}
-        # So only the hotel passes the filter
+        # "history" maps to "historical landmark" → p2 matches
         assert len(result) == 1
+        assert result[0]["id"] == "p2"
 
     @pytest.mark.asyncio
     async def test_get_places_for_city_fallback_on_empty(self):
-        from app.services.places_service import PlaceSearchService
+        from app.services.place_search_service import PlaceSearchService
 
         # Use non-hotel places with no matching tags so the filter yields empty
         all_places = [

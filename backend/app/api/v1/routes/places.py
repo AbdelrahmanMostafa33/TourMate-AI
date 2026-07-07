@@ -9,7 +9,7 @@ from typing import List, Optional
 from app.core.database import get_db
 from app.core.security import get_current_user
 from app.models.place import Place, HotelDetails, RestaurantDetails, AttractionDetails
-from app.repositories.place_repo import PlaceRepository
+from app.repositories.place_repository import PlaceRepository
 from app.schemas.place_search import (
     PlaceSearchRequest,
     PlaceSearchResponse,
@@ -17,7 +17,7 @@ from app.schemas.place_search import (
     VALID_CATEGORIES,
     VALID_ACCOMMODATION_TYPES,
 )
-from app.services.places_service import PlaceSearchService
+from app.services.place_search_service import PlaceSearchService
 
 router = APIRouter()
 

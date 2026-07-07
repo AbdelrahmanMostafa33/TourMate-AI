@@ -46,7 +46,7 @@ from app.schemas.booking import (
 from app.schemas.flight import FlightBookConfirmRequest
 from app.services.booking_service import BookingService
 from app.services.flight_service import FlightService
-from app.services.amadeus_client import amadeus_client
+from app.external.amadeus_client import amadeus_client
 
 router = APIRouter()
 

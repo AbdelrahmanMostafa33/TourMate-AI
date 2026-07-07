@@ -42,7 +42,7 @@ from app.schemas.flight import (
     FlightBookConfirmRequest,
 )
 from app.services.flight_service import FlightService
-from app.services.amadeus_client import AmadeusRateLimitError
+from app.external.amadeus_client import AmadeusRateLimitError
 
 router = APIRouter()
 

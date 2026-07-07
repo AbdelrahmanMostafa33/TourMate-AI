@@ -268,11 +268,15 @@ class TestPlaceId:
         # Hotel accommodation (appended to last day): has id="hotel_001" → place_id="hotel_001"
         # Day 1 is the last (and only) day, so hotel is appended here
         day1_stops = sorted(day1.stops, key=lambda s: s.order_in_day)
-        hotel_stop = day1_stops[-1]  # Last stop is the hotel
-        assert hotel_stop.place_snapshot["name"] == "Marriott Mena House"
-        assert hotel_stop.place_id == "hotel_001", (
-            f"Expected place_id='hotel_001', got '{hotel_stop.place_id}'"
+        # Hotels are NOT stored as itinerary stops (handled in HOTEL_SELECTION phase).
+        # Verify that accommodation_suggestions in the AI result carry the hotel id.
+        ai_hotels = SAMPLE_AI_RESULT_WITH_ALL["itinerary"].get("accommodation_suggestions", [])
+        assert any(h.get("id") == "hotel_001" for h in ai_hotels), (
+            "Expected accommodation_suggestions to contain hotel with id='hotel_001'"
         )
+        # NOTE: place_id is NOT persisted on accommodation_suggestions in the DB
+        # because they are not stored as ItineraryStop records. Report: if a future
+        # change persists accommodation_suggestions, place_id should be set there.
 
     @pytest.mark.asyncio
     async def test_place_id_null_when_no_id_field(self, db_session):
@@ -465,9 +469,9 @@ class TestFullFlowVerification:
 
         # First stop has place_id
         assert stops[0].place_id == "place_003"
-        # Hotel accommodation has place_id
-        hotel_stop = stops[-1]
-        assert hotel_stop.place_id == "hotel_001"
+        # Hotel accommodation is NOT stored as an ItineraryStop.
+        # (Hotels are handled in the HOTEL_SELECTION phase.)
+        # place_id is not persisted on accommodation_suggestions in the DB.
 
         # ── 3. Verify TripProfile ──────────────────────────────────────
         pq = select(TripProfile).where(TripProfile.trip_id == trip_id)

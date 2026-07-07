@@ -51,8 +51,8 @@ def mock_db_places():
     repo_instance = MagicMock()
     repo_instance.get_places_by_city_diverse = AsyncMock(return_value=_MOCK_DB_PLACES)
 
-    with patch("ai_engine.tools.places_tool.PlaceRepository") as mock_repo_cls, \
-         patch("ai_engine.tools.places_tool.async_session") as mock_session:
+    with patch("app.repositories.place_repository.PlaceRepository") as mock_repo_cls, \
+         patch("app.core.database.async_session") as mock_session:
         mock_repo_cls.return_value = repo_instance
         mock_session.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
         mock_session.return_value.__aexit__ = AsyncMock(return_value=False)
@@ -65,8 +65,8 @@ def mock_db_places_empty():
     repo_instance = MagicMock()
     repo_instance.get_places_by_city_diverse = AsyncMock(return_value=[])
 
-    with patch("ai_engine.tools.places_tool.PlaceRepository") as mock_repo_cls, \
-         patch("ai_engine.tools.places_tool.async_session") as mock_session:
+    with patch("app.repositories.place_repository.PlaceRepository") as mock_repo_cls, \
+         patch("app.core.database.async_session") as mock_session:
         mock_repo_cls.return_value = repo_instance
         mock_session.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
         mock_session.return_value.__aexit__ = AsyncMock(return_value=False)
@@ -123,8 +123,8 @@ class TestGetPlacesForCity:
         repo_instance = MagicMock()
         repo_instance.get_places_by_city = AsyncMock(side_effect=Exception("DB down"))
 
-        with patch("ai_engine.tools.places_tool.PlaceRepository") as mock_repo_cls, \
-             patch("ai_engine.tools.places_tool.async_session") as mock_session:
+        with patch("app.repositories.place_repository.PlaceRepository") as mock_repo_cls, \
+             patch("app.core.database.async_session") as mock_session:
             mock_repo_cls.return_value = repo_instance
             mock_session.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
             mock_session.return_value.__aexit__ = AsyncMock(return_value=False)

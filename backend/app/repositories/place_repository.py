@@ -2,12 +2,11 @@
 
 from typing import List, Optional, Tuple
 from sqlalchemy import select, and_, or_, func, cast, String as SAString
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.place import Place, AttractionDetails, RestaurantDetails, HotelDetails
 from app.models.enums import PlaceCategory
-from app.repositories.base_repo import BaseRepository
+from app.repositories.base_repository import BaseRepository
 
 # ── Allowlist of valid sort fields (prevents attribute injection) ───────────
 VALID_SORT_FIELDS = {"popularity_score", "rating", "name", "review_count", "price_level"}
@@ -15,9 +14,6 @@ VALID_SORT_FIELDS = {"popularity_score", "rating", "name", "review_count", "pric
 
 class PlaceRepository(BaseRepository):
     """Repository for Place CRUD and complex search operations."""
-
-    def __init__(self, session: AsyncSession):
-        super().__init__(session)
 
     async def search_places(
         self,

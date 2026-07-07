@@ -33,7 +33,7 @@ async def get_places_for_city(city: str) -> list[dict]:
 
     try:
         from app.core.database import async_session
-        from app.repositories.place_repo import PlaceRepository
+        from app.repositories.place_repository import PlaceRepository
 
         async with async_session() as session:
             repo = PlaceRepository(session)

@@ -25,7 +25,7 @@ class TestCountryTypeCityIsNull:
     @pytest.mark.asyncio
     async def test_country_type_has_city_none(self):
         """GET /explore/filters?q=egypt — country results must have city=None."""
-        from app.repositories.place_repo import PlaceRepository
+        from app.repositories.place_repository import PlaceRepository
 
         mock_session = AsyncMock()
         country_row = MagicMock()
@@ -66,7 +66,7 @@ class TestCountryTypeCityIsNull:
     @pytest.mark.asyncio
     async def test_city_type_still_has_city_value(self):
         """City-type suggestions must still have a non-None city field."""
-        from app.repositories.place_repo import PlaceRepository
+        from app.repositories.place_repository import PlaceRepository
 
         mock_session = AsyncMock()
         country_result = MagicMock()
@@ -174,7 +174,7 @@ class TestCountrySafetyCap:
     @pytest.mark.asyncio
     async def test_many_countries_dont_crowd_out_cities(self):
         """Even with many matching countries, cities should still appear."""
-        from app.repositories.place_repo import PlaceRepository
+        from app.repositories.place_repository import PlaceRepository
 
         mock_session = AsyncMock()
 
@@ -223,7 +223,7 @@ class TestCountrySafetyCap:
     @pytest.mark.asyncio
     async def test_few_countries_not_capped(self):
         """When fewer than 5 countries match, all should be returned."""
-        from app.repositories.place_repo import PlaceRepository
+        from app.repositories.place_repository import PlaceRepository
 
         mock_session = AsyncMock()
 
@@ -277,7 +277,7 @@ class TestCountrySuggestionForwarding:
         The search_places query with city=None, country='Egypt' should
         match places (not return zero due to city='Egypt' mismatch).
         """
-        from app.repositories.place_repo import PlaceRepository
+        from app.repositories.place_repository import PlaceRepository
 
         mock_session = AsyncMock()
 

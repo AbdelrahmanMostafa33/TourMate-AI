@@ -75,7 +75,7 @@ class TestResolveCityToIata:
         import logging
         caplog.set_level(logging.WARNING)
 
-        with patch("app.services.amadeus_client.amadeus_client") as mock_client:
+        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
             mock_client.search_cities.side_effect = Exception("API error")
             result = resolve_city_to_iata("Atlantis")
 
@@ -84,7 +84,7 @@ class TestResolveCityToIata:
 
     def test_amadeus_fallback_success(self):
         """When local dict doesn't have the city, try Amadeus autocomplete."""
-        with patch("app.services.amadeus_client.amadeus_client") as mock_client:
+        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
             mock_client.search_cities.return_value = [
                 {"iataCode": "LED", "name": "Saint Petersburg"},
             ]
@@ -94,7 +94,7 @@ class TestResolveCityToIata:
 
     def test_amadeus_fallback_returns_none_when_empty(self):
         """When Amadeus returns no results, return None."""
-        with patch("app.services.amadeus_client.amadeus_client") as mock_client:
+        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
             mock_client.search_cities.return_value = []
             result = resolve_city_to_iata("Unknown City")
 
@@ -102,7 +102,7 @@ class TestResolveCityToIata:
 
     def test_amadeus_fallback_multiple_results(self):
         """When Amadeus returns multiple results, use the first with an IATA code."""
-        with patch("app.services.amadeus_client.amadeus_client") as mock_client:
+        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
             mock_client.search_cities.return_value = [
                 {"iataCode": "", "name": "Place Without IATA"},
                 {"iataCode": "ABC", "name": "Place With IATA"},
@@ -113,7 +113,7 @@ class TestResolveCityToIata:
 
     def test_known_city_does_not_call_amadeus(self):
         """Known cities should be resolved locally without calling Amadeus."""
-        with patch("app.services.amadeus_client.amadeus_client") as mock_client:
+        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
             result = resolve_city_to_iata("Cairo")
 
         assert result == "CAI"
@@ -218,7 +218,7 @@ class TestParseOffer:
 
     def test_airline_name_fallback_to_code(self):
         """When Amadeus airline lookup fails, use the airline code as name."""
-        with patch("app.services.amadeus_client.amadeus_client") as mock_client:
+        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
             mock_client._client.reference_data.airlines.get.side_effect = Exception("API error")
             result = _parse_offer(_make_raw_offer(), 0)
 
@@ -469,7 +469,7 @@ class TestExtractFlightSelection:
 class TestSearchFlightsForTrip:
     @pytest.mark.asyncio
     async def test_unknown_origin_returns_empty(self):
-        with patch("app.services.amadeus_client.amadeus_client") as mock_client:
+        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
             mock_client.search_cities.side_effect = Exception("Unknown")
             result = await search_flights_for_trip(
                 origin_city="Atlantis",
@@ -480,7 +480,7 @@ class TestSearchFlightsForTrip:
 
     @pytest.mark.asyncio
     async def test_unknown_destination_returns_empty(self):
-        with patch("app.services.amadeus_client.amadeus_client") as mock_client:
+        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
             mock_client.search_cities.side_effect = [None, Exception("Unknown")]
             # First call (origin=Cairo) needs to return something
             # Actually, resolve_city_to_iata for "Cairo" uses local dict, doesn't call Amadeus
@@ -494,7 +494,7 @@ class TestSearchFlightsForTrip:
     @pytest.mark.asyncio
     async def test_no_departure_date_uses_default(self):
         """When no departure date is given, should use a default 30-days-from-now."""
-        with patch("app.services.amadeus_client.amadeus_client") as mock_client:
+        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
             mock_client.search_flights.return_value = []
             await search_flights_for_trip(
                 origin_city="Cairo",
@@ -511,7 +511,7 @@ class TestSearchFlightsForTrip:
         import logging
         caplog.set_level(logging.ERROR)
 
-        with patch("app.services.amadeus_client.amadeus_client") as mock_client:
+        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
             mock_client.search_flights.side_effect = Exception("API timeout")
             result = await search_flights_for_trip(
                 origin_city="Cairo",
@@ -523,7 +523,7 @@ class TestSearchFlightsForTrip:
 
     @pytest.mark.asyncio
     async def test_empty_results_returns_empty(self):
-        with patch("app.services.amadeus_client.amadeus_client") as mock_client:
+        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
             mock_client.search_flights.return_value = []
             result = await search_flights_for_trip(
                 origin_city="Cairo",
@@ -563,7 +563,7 @@ class TestSearchFlightsForTrip:
             ),
         ]
 
-        with patch("app.services.amadeus_client.amadeus_client") as mock_client:
+        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
             mock_client.search_flights.return_value = raw_offers
             result = await search_flights_for_trip(
                 origin_city="Cairo",
@@ -609,7 +609,7 @@ class TestSearchFlightsForTrip:
             ),
         ]
 
-        with patch("app.services.amadeus_client.amadeus_client") as mock_client:
+        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
             mock_client.search_flights.return_value = raw_offers
             result = await search_flights_for_trip(
                 origin_city="Cairo",
@@ -630,7 +630,7 @@ class TestSearchFlightsForTrip:
             {"bad": "offer"},   # invalid — missing keys
         ]
 
-        with patch("app.services.amadeus_client.amadeus_client") as mock_client:
+        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
             mock_client.search_flights.return_value = raw_offers
             result = await search_flights_for_trip(
                 origin_city="Cairo",
@@ -643,7 +643,7 @@ class TestSearchFlightsForTrip:
     @pytest.mark.asyncio
     async def test_passes_return_date_for_round_trip(self):
         """Return date should be passed to Amadeus for round-trip searches."""
-        with patch("app.services.amadeus_client.amadeus_client") as mock_client:
+        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
             mock_client.search_flights.return_value = []
             await search_flights_for_trip(
                 origin_city="Cairo",
@@ -658,7 +658,7 @@ class TestSearchFlightsForTrip:
     @pytest.mark.asyncio
     async def test_no_return_date_for_one_way(self):
         """When no return_date is given, it should not be in the API call."""
-        with patch("app.services.amadeus_client.amadeus_client") as mock_client:
+        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
             mock_client.search_flights.return_value = []
             await search_flights_for_trip(
                 origin_city="Cairo",

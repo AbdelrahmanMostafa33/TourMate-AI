@@ -5,20 +5,16 @@ from __future__ import annotations
 import uuid
 from typing import Optional
 
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from app.models.itinerary import Itinerary, Day, ItineraryStop
 from app.models.enums import ItineraryStatus, StopStatus
-from app.repositories.base_repo import BaseRepository
+from app.repositories.base_repository import BaseRepository
 
 
-class ItineraryRepo(BaseRepository):
+class ItineraryRepository(BaseRepository):
     """Repository for Itinerary, Day, and ItineraryStop CRUD."""
-
-    def __init__(self, session: AsyncSession):
-        super().__init__(session)
 
     # ── Itinerary ─────────────────────────────────────────────────────────
 

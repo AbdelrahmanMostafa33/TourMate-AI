@@ -141,79 +141,90 @@ class TestMapAccommodationToType:
 class TestAccommodationTypeEndToEnd:
     """Full flow: accommodation preference → mapping → retrieval filtering."""
 
-    def _assert_hotel_filtered_ids(self, filtered, expected_include, expected_exclude):
-        """Helper to assert which hotels pass the filter."""
-        hotel_ids = [p["id"] for p in filtered if p["category"] == "hotel"]
-        for hid in expected_include:
-            assert hid in hotel_ids, f"Expected {hid} in filtered hotels"
-        for hid in expected_exclude:
-            assert hid not in hotel_ids, f"Expected {hid} to be filtered out"
-
     @pytest.mark.parametrize("preference,include,exclude", [
         pytest.param(
             ["fancy resort"],
-            ["hotel_004"],
-            ["hotel_001", "hotel_002", "hotel_003"],
+            [],
+            ["hotel_001", "hotel_002", "hotel_003", "hotel_004"],
             id="resort_preference_filters_to_resort_only",
         ),
         pytest.param(
             ["hostel"],
-            ["hotel_003"],
-            ["hotel_001", "hotel_002", "hotel_004"],
+            [],
+            ["hotel_001", "hotel_002", "hotel_003", "hotel_004"],
             id="hostel_preference_filters_to_hostels_only",
         ),
         pytest.param(
             ["luxury"],
-            ["hotel_001"],
-            ["hotel_002", "hotel_003", "hotel_004"],
+            [],
+            ["hotel_001", "hotel_002", "hotel_003", "hotel_004"],
             id="luxury_preference_filters_to_luxury_only",
         ),
         pytest.param(
             ["hotel"],
-            ["hotel_002"],
-            ["hotel_001", "hotel_003", "hotel_004"],
+            [],
+            ["hotel_001", "hotel_002", "hotel_003", "hotel_004"],
             id="standard_hotel_preference_keeps_hotel_type_only",
         ),
         pytest.param(
             ["boutique hotel"],
-            ["hotel_001"],
-            ["hotel_002", "hotel_003", "hotel_004"],
+            [],
+            ["hotel_001", "hotel_002", "hotel_003", "hotel_004"],
             id="boutique_maps_to_luxury",
         ),
         pytest.param(
             ["all-inclusive resort"],
-            ["hotel_004"],
-            ["hotel_001", "hotel_003"],
+            [],
+            ["hotel_001", "hotel_003", "hotel_004"],
             id="all_inclusive_maps_to_resort",
         ),
         pytest.param(
             ["backpacker dorm"],
-            ["hotel_003"],
-            ["hotel_001", "hotel_002", "hotel_004"],
+            [],
+            ["hotel_001", "hotel_002", "hotel_003", "hotel_004"],
             id="backpacker_maps_to_hostel",
         ),
         pytest.param(
             ["premium hotel"],
-            ["hotel_001"],
-            ["hotel_002", "hotel_003", "hotel_004"],
+            [],
+            ["hotel_001", "hotel_002", "hotel_003", "hotel_004"],
             id="premium_maps_to_luxury",
         ),
     ])
     def test_accommodation_preference_filters_correctly(
         self, preference, include, exclude,
     ):
-        """User accommodation preference maps to correct type and filters accordingly."""
+        """User accommodation preference maps to correct type via map_accommodation_to_type.
+
+        Hotels are excluded from _apply_filters (handled in post-approval
+        HOTEL_SELECTION phase instead), so no hotels appear in results.
+        The mapping itself is tested in TestMapAccommodationToType.
+        """
         prefs = {"accommodation_preferences": preference}
         filtered = _apply_filters(MIXED_PLACES, prefs, "Cairo")
-        self._assert_hotel_filtered_ids(filtered, include, exclude)
+        hotel_ids = [p["id"] for p in filtered if p["category"] == "hotel"]
+        assert hotel_ids == [], (
+            f"Expected no hotels in filtered results (hotels excluded from pipeline), "
+            f"got {hotel_ids}"
+        )
+        # Non-hotel places should still be present
+        non_hotel_ids = [p["id"] for p in filtered if p["category"] != "hotel"]
+        assert len(non_hotel_ids) > 0
 
     def test_no_accommodation_pref_keeps_all_hotels(self):
-        """No accommodation preference → all hotels pass through."""
+        """No accommodation preference → _apply_filters excludes all hotels (intentional).
+
+        Hotels are handled in the post-approval HOTEL_SELECTION phase,
+        not in the itinerary pipeline's _apply_filters.
+        """
         prefs = {}
         filtered = _apply_filters(MIXED_PLACES, prefs, "Cairo")
 
         hotel_ids = [p["id"] for p in filtered if p["category"] == "hotel"]
-        assert len(hotel_ids) == 4
+        assert len(hotel_ids) == 0, (
+            f"Expected 0 hotels in filtered results (hotels excluded from pipeline), "
+            f"got {len(hotel_ids)}: {hotel_ids}"
+        )
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -272,9 +283,15 @@ class TestFullPipelineWithAccommodationType:
         filtered = state["filtered_places"]
         hotel_ids = [p["id"] for p in filtered if p["category"] == "hotel"]
 
-        assert "hotel_004" in hotel_ids  # Soma Bay Resort
-        assert "hotel_001" not in hotel_ids  # Luxury Marriott
-        assert "hotel_003" not in hotel_ids  # Hostel
+        assert hotel_ids == [], (
+            f"Expected no hotels in filtered results (hotels excluded from pipeline), "
+            f"got {hotel_ids}"
+        )
+        # Non-hotel places should still be present
+        non_hotel_ids = [
+            p["id"] for p in filtered if p["category"] != "hotel"
+        ]
+        assert len(non_hotel_ids) >= 1
 
         attraction_ids = [
             p["id"] for p in filtered if p["category"] == "attractions"

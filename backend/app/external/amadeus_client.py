@@ -15,7 +15,7 @@ from other API failures and respond to the client accordingly.
 
 Usage outside of a service::
 
-    from app.services.amadeus_client import amadeus_client
+    from app.external.amadeus_client import amadeus_client
     offers = amadeus_client.search_flights("CAI", "DXB", "2026-07-15")
 """
 

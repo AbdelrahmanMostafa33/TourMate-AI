@@ -52,15 +52,20 @@ def _is_rate_limit_error(exc: Exception) -> bool:
 
 
 def _is_transient_error(exc: Exception) -> bool:
-    """Check whether an exception is a transient server error (503, unavailable)."""
+    """Check whether an exception is a transient server error (503, unavailable).
+
+    Includes 504 Gateway Timeout / DEADLINE_EXCEEDED because these indicate
+    model/provider overload — rotating keys won't help.
+    """
     msg = str(exc).lower()
     return any(
         kw in msg
         for kw in (
-            "503", "unavailable", "service unavailable",
+            "503", "504", "unavailable", "service unavailable",
             "high demand", "temporarily unavailable",
             "server error", "internal server error",
             "overloaded", "try again later",
+            "deadline exceeded",
         )
     )
 
@@ -121,6 +126,21 @@ def _is_schema_validation_error(exc: Exception) -> bool:
 # Maximum schema validation retries before giving up
 _MAX_SCHEMA_RETRIES = 2
 
+# Maximum transient-error retries before falling back to a different model.
+# A 503 means model/provider-level unavailability — rotating through all keys
+# wastes time. After this many transient retries, raise ModelUnavailableError.
+_MAX_TRANSIENT_RETRIES = 2
+
+
+class ModelUnavailableError(Exception):
+    """Raised when all transient retries are exhausted for a model.
+
+    A 503 means model/provider-level unavailability, not a bad API key.
+    Rotating through more keys will not help — the caller should fall back
+    to a different model instead.
+    """
+    pass
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # invoke_with_fallback
@@ -133,23 +153,69 @@ async def invoke_with_fallback(
     max_retries: int | None = None,
     structured_output: type | None = None,
     on_retry: Callable[[int, int, str], Awaitable[None]] | None = None,
+    max_transient_retries: int = _MAX_TRANSIENT_RETRIES,
+    model_override: str | None = None,
+    fallback_models: list[str] | None = None,
 ) -> Any:
     """Invoke the LLM for *agent_role* with automatic key rotation and retry.
 
-    Args:
-        agent_role:       Role name from ``AGENT_LLM_REGISTRY``.
-        messages:         LangChain message list.
-        max_retries:      Maximum number of attempts.  Defaults to ``total_keys * 2``.
-        structured_output: Optional Pydantic model class for structured output.
-        on_retry:         Optional async callback ``(attempt, max_retries, reason)``.
-
-    Returns:
-        The LLM response object (same as ``BaseChatModel.ainvoke``).
-
-    Raises:
-        The last error if all retries are exhausted.
+    Tries the primary model (or ``model_override``) first, then each model in
+    ``fallback_models`` when the primary raises ``ModelUnavailableError``.
     """
-    from ai_engine.llm.config import AGENT_LLM_REGISTRY, _PROVIDER_BUILDERS, get_config_for_agent
+
+    models_to_try: list[str | None] = []
+    seen: set[str | None] = set()
+
+    # Determine the primary model
+    primary = model_override if model_override is not None else None
+    if primary not in seen:
+        models_to_try.append(primary)
+        seen.add(primary)
+
+    # Add fallback models
+    if fallback_models:
+        for m in fallback_models:
+            if m not in seen:
+                models_to_try.append(m)
+                seen.add(m)
+
+    last_unavailable: ModelUnavailableError | None = None
+    for current_model in models_to_try:
+        try:
+            logger.info(
+                "[Fallback] Trying model '%s' on role '%s'",
+                current_model or "registry-default", agent_role,
+            )
+            return await _invoke_with_fallback_inner(
+                agent_role, messages, max_retries, structured_output,
+                on_retry, max_transient_retries, current_model,
+            )
+        except ModelUnavailableError as exc:
+            last_unavailable = exc
+            logger.warning(
+                "[Fallback] Model '%s' unavailable on role '%s': %s",
+                current_model or "registry-default", agent_role, exc,
+            )
+
+    # All models exhausted
+    if last_unavailable is not None:
+        raise last_unavailable
+    raise RuntimeError(
+        f"No models available for role '{agent_role}'"
+    )
+
+
+async def _invoke_with_fallback_inner(
+    agent_role: str,
+    messages: list[BaseMessage],
+    max_retries: int | None = None,
+    structured_output: type | None = None,
+    on_retry: Callable[[int, int, str], Awaitable[None]] | None = None,
+    max_transient_retries: int = _MAX_TRANSIENT_RETRIES,
+    model_override: str | None = None,
+) -> Any:
+    """Inner implementation for a single model. No model fallback loop."""
+    from ai_engine.llm.config import AGENT_LLM_REGISTRY, LLMConfig, _PROVIDER_BUILDERS, get_config_for_agent
     from ai_engine.llm.key_manager import key_manager
     from ai_engine.llm.token_tracker import _TokenTrackingCallback
 
@@ -173,6 +239,15 @@ async def invoke_with_fallback(
     transient_error_count = 0
     schema_retry_count = 0
 
+    # Optional model override (e.g. fallback to gemini-3.5-flash-lite)
+    if model_override is not None:
+        config = LLMConfig(
+            provider=config.provider,
+            model=model_override,
+            temperature=config.temperature,
+            max_tokens=config.max_tokens,
+        )
+
     for attempt in range(max_retries):
         api_key = key_manager.get_key(provider)
         if api_key is None:
@@ -186,6 +261,18 @@ async def invoke_with_fallback(
             if len(tried_keys) >= total_keys:
                 if last_error is not None and _is_transient_error(last_error):
                     transient_error_count += 1
+                    if transient_error_count >= max_transient_retries:
+                        logger.error(
+                            "[Fallback] %s on '%s' after %d transient retries — "
+                            "model unavailable: %s",
+                            type(last_error).__name__, agent_role, transient_error_count,
+                            str(last_error),
+                        )
+                        raise ModelUnavailableError(
+                            f"Model unavailable for role '{agent_role}' after "
+                            f"{max_transient_retries} transient retries: "
+                            f"{type(last_error).__name__}: {last_error}"
+                        ) from last_error
                     backoff = min(
                         _BASE_TRANSIENT_BACKOFF * (2 ** (transient_error_count - 1)),
                         _MAX_TRANSIENT_BACKOFF,
@@ -241,9 +328,24 @@ async def invoke_with_fallback(
                 continue
 
             # 503 / Transient — try next key with backoff
+            # A 503 means model/provider-level unavailability; rotating keys
+            # won't help. After max_transient_retries, give up and let the
+            # caller fall back to a different model.
             if _is_transient_error(exc):
                 tried_keys.add(api_key)
                 transient_error_count += 1
+                if transient_error_count >= max_transient_retries:
+                    logger.error(
+                        "[Fallback] %s on '%s' after %d transient retries — "
+                        "model unavailable: %s",
+                        type(exc).__name__, agent_role, transient_error_count,
+                        str(exc),
+                    )
+                    raise ModelUnavailableError(
+                        f"Model unavailable for role '{agent_role}' after "
+                        f"{max_transient_retries} transient retries: "
+                        f"{type(exc).__name__}: {exc}"
+                    ) from exc
                 # Apply backoff before retrying
                 backoff = min(
                     _BASE_TRANSIENT_BACKOFF * (2 ** (transient_error_count - 1)),
@@ -277,9 +379,10 @@ async def invoke_with_fallback(
                 if schema_retry_count <= _MAX_SCHEMA_RETRIES:
                     logger.warning(
                         "[Fallback] Key …%s schema validation error on '%s' "
-                        "(schema_retry %d/%d, retrying with same key)",
+                        "(schema_retry %d/%d, retrying with same key): %s",
                         api_key[-4:], agent_role,
                         schema_retry_count, _MAX_SCHEMA_RETRIES,
+                        str(exc) or repr(exc),
                     )
                     if on_retry:
                         await on_retry(

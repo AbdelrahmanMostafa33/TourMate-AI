@@ -26,8 +26,7 @@ target_metadata = Base.metadata
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 if DATABASE_URL:
     # Normalize to sync driver for Alembic (it can't use async drivers directly)
-    DATABASE_URL = DATABASE_URL.replace("postgresql+asyncpg://", "postgresql://")
-    DATABASE_URL = DATABASE_URL.replace("postgresql+psycopg2://", "postgresql://")
+    DATABASE_URL = DATABASE_URL.replace("postgresql+asyncpg://", "postgresql+psycopg2://")
     config.set_main_option("sqlalchemy.url", DATABASE_URL)
 
 

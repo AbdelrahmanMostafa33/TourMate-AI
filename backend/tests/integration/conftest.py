@@ -8,14 +8,14 @@ Integration tests verify that multiple agents wire together correctly
 """
 
 import json
+from unittest.mock import MagicMock
+
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
+from ai_engine.schemas.planning_schema import ItineraryPlan
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from ai_engine.graph.state import TripProfile
-from tests.unit.test_ai_engine.conftest import _make_profile, _make_state, _make_place, _make_hotel, _make_restaurant
-
-from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from app.core.database import Base
+from tests.unit.test_ai_engine.conftest import _make_hotel, _make_place, _make_profile, _make_restaurant, _make_state
 
 
 # ── Test Database URL ─────────────────────────────────────────────────────
@@ -34,9 +34,9 @@ def _fix_sqlite_jsonb():
     ``ListenerAlreadyRegistered`` warnings across test runs.
     """
     import sqlalchemy as sa
+    from app.core.database import Base
     from sqlalchemy import event
     from sqlalchemy.dialects.postgresql import JSONB
-    from app.core.database import Base
 
     @event.listens_for(Base.metadata, "before_create")
     def _jsonb_to_json(metadata, connection, **kw):
@@ -139,7 +139,7 @@ def build_planning_llm_response(
     the planning agent now uses ``with_structured_output(ItineraryPlan)``
     instead of parsing raw LLM text output.
     """
-    from ai_engine.schemas.planning_schema import ItineraryPlan, Day, Stop, AccommodationSuggestion
+    from ai_engine.schemas.planning_schema import Day, Stop
 
     place_ids = ["place_001", "place_002", "place_003", "place_004"]
     place_names = ["Egyptian Museum", "Khan El Khalili", "Pyramids of Giza", "Al-Azhar Park"]

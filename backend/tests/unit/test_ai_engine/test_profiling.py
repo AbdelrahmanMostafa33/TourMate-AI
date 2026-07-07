@@ -1,7 +1,9 @@
 # ai/tests/test_profiling.py
 
+import pytest
 import sys
 from pathlib import Path
+from unittest.mock import patch, AsyncMock, MagicMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -9,6 +11,8 @@ from ai_engine.tools.profile_tool import load_mock_profile
 from ai_engine.graph.state import TripProfile
 from ai_engine.graph.graph_builder import build_trip_graph
 from ai_engine.tools.profile_tool import profile_to_text, is_profile_complete
+from ai_engine.schemas.planning_schema import ItineraryPlan, Day, Stop
+from ai_engine.conversation.message_interpreter import InterpreterOutput, ExtractedSlots
 
 
 def test_load_mock_profile():
@@ -60,16 +64,43 @@ def test_is_profile_complete():
     assert is_profile_complete(incomplete_no_interests) is False
 
 
-def test_graph_runs_with_mock_profile():
-    """
-    End-to-end test: runs the full compiled graph using the mock profile.
+@pytest.mark.asyncio
+@patch("ai_engine.graph.nodes.optimize_route", new_callable=AsyncMock, return_value={"optimized_itinerary": {"destination": "Cairo", "duration_days": 2, "days": [{"day_number": 1, "theme": "Day 1", "stops": [{"id": "place_001", "why_recommended": "Great", "estimated_duration_minutes": 90, "suggested_time_of_day": "morning"}]}, {"day_number": 2, "theme": "Day 2", "stops": [{"id": "place_003", "why_recommended": "Great", "estimated_duration_minutes": 90, "suggested_time_of_day": "morning"}]}]}})
+@patch("ai_engine.services.candidate_scorer.load_place_embeddings", return_value={})
+@patch("ai_engine.services.candidate_scorer.embed_query_async", return_value=None)
+@patch("ai_engine.services.place_retriever.get_places_for_city", new_callable=AsyncMock, return_value=[
+    {"id": "place_001", "name": "Museum", "category": "attraction", "sub_category": "Museum", "lat": 30.0, "lon": 31.0, "rating": 4.5, "popularity_score": 80},
+    {"id": "place_002", "name": "Park", "category": "attraction", "sub_category": "Park", "lat": 30.1, "lon": 31.1, "rating": 4.0, "popularity_score": 70},
+    {"id": "place_003", "name": "Mosque", "category": "attraction", "sub_category": "Mosque", "lat": 30.2, "lon": 31.2, "rating": 4.2, "popularity_score": 75},
+    {"id": "place_004", "name": "Market", "category": "attraction", "sub_category": "Market", "lat": 30.3, "lon": 31.3, "rating": 4.1, "popularity_score": 65},
+    {"id": "place_005", "name": "Garden", "category": "attraction", "sub_category": "Garden", "lat": 30.4, "lon": 31.4, "rating": 4.3, "popularity_score": 60},
+])
+@patch("ai_engine.graph.nodes.run_planning_agent", new_callable=AsyncMock)
+@patch("ai_engine.graph.nodes.validate_itinerary", new_callable=AsyncMock)
+async def test_graph_runs_with_mock_profile(
+    mock_semantic, mock_matrix, mock_validator, mock_places, mock_embed, mock_optimizer
+):
+    """..."""
+    # Mock planning response (run_planning_agent = mock_matrix)
+    mock_matrix.return_value = {
+        "draft_itinerary": {
+            "destination": "Cairo",
+            "duration_days": 2,
+            "days": [
+                {"day_number": 1, "theme": "Day 1", "stops": [
+                    {"id": "place_001", "why_recommended": "Great", "estimated_duration_minutes": 90, "suggested_time_of_day": "morning"},
+                    {"id": "place_002", "why_recommended": "Great", "estimated_duration_minutes": 90, "suggested_time_of_day": "afternoon"},
+                ]},
+                {"day_number": 2, "theme": "Day 2", "stops": [
+                    {"id": "place_003", "why_recommended": "Great", "estimated_duration_minutes": 90, "suggested_time_of_day": "morning"},
+                    {"id": "place_004", "why_recommended": "Great", "estimated_duration_minutes": 90, "suggested_time_of_day": "afternoon"},
+                ]},
+            ],
+        }
+    }
+    # Mock validator response (validate_itinerary = mock_semantic)
+    mock_semantic.return_value = {"is_valid": True, "score": 85, "issues": []}
 
-    Verifies that:
-    - The graph starts with load_profile_node
-    - State flows through planner -> optimizer -> validator
-    - Final state contains expected keys
-    - No errors are raised
-    """
     graph = build_trip_graph()
 
     initial_state = {
@@ -160,7 +191,7 @@ def test_graph_runs_with_mock_profile():
     import asyncio
     import unittest.mock as mock
     with mock.patch("ai_engine.services.place_retriever.get_places_for_city", side_effect=_mock_get_places):
-        result = asyncio.run(graph.ainvoke(initial_state))
+        result = await graph.ainvoke(initial_state)
 
     # Debug output
     print(f"\n--- Pipeline Debug ---")

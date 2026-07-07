@@ -367,6 +367,8 @@ Generate the itinerary now.
             response: ItineraryPlan = await invoke_with_fallback(
                 "planner", attempt_messages, structured_output=ItineraryPlan,
                 on_retry=on_retry,
+                max_transient_retries=1,
+                fallback_models=["gemini-3.5-flash-lite"],
             )
 
             # Convert Pydantic model to plain dict for downstream processing.
@@ -527,6 +529,27 @@ Generate the itinerary now.
         logger.info(
             "[Planner] Fixed %d hallucinated stop ID(s) via name match",
             fixed_count,
+        )
+
+    # ── Remove unresolved stops ─────────────────────────────────────────────
+    # Stops whose ID was hallucinated and could not be fixed by name match
+    # lack lat/lon (the LLM only outputs id/why_recommended/duration/
+    # time_of_day per the schema).  Leaving them in makes the route
+    # optimizer crash with KeyError: 'lat'.  Drop them so the itinerary
+    # only contains resolvable places.
+    unresolved_count = 0
+    for day in itinerary.get("days", []):
+        valid_stops = [
+            stop for stop in day.get("stops", [])
+            if stop.get("lat") is not None and stop.get("lon") is not None
+        ]
+        if len(valid_stops) != len(day.get("stops", [])):
+            unresolved_count += len(day.get("stops", [])) - len(valid_stops)
+            day["stops"] = valid_stops
+    if unresolved_count:
+        logger.warning(
+            "[Planner] Dropped %d unresolved stop(s) missing coordinates",
+            unresolved_count,
         )
 
     # Store successful itinerary in workflow state.

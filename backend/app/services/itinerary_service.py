@@ -6,7 +6,7 @@ from the AI pipeline's ``optimized_itinerary`` output.
 
 The AI pipeline (LangGraph) produces a structured itinerary dict with days,
 stops, and accommodation suggestions.  This service translates that dict
-into persistent DB records using ItineraryRepo.
+into persistent DB records using ItineraryRepository.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from typing import Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, delete
 
-from app.repositories.itinerary_repo import ItineraryRepo
+from app.repositories.itinerary_repository import ItineraryRepository
 from app.models.enums import TimeOfDay, TravelMode
 from app.models.itinerary import Day as DayModel, ItineraryStop as StopModel, Itinerary
 from app.models.place import Place
@@ -77,7 +77,7 @@ class ItineraryService:
 
     def __init__(self, db: AsyncSession):
         self.db = db
-        self.repo = ItineraryRepo(db)
+        self.repository = ItineraryRepository(db)
 
     async def _resolve_valid_place_ids(self, stops: list[dict], hotels: Optional[list[dict]] = None) -> set[str]:
         """
@@ -154,7 +154,7 @@ class ItineraryService:
                 await self.db.flush()
             else:
                 # اليوم مش موجود — أنشئ جديد
-                day = await self.repo.create_day(
+                day = await self.repository.create_day(
                     itinerary_id=itinerary_id,
                     day_number=day_number,
                     date=day_date,
@@ -174,7 +174,7 @@ class ItineraryService:
                 stop_id = stop_data.get("id")
                 resolved_place_id = stop_id if stop_id in valid_place_ids else None
 
-                await self.repo.create_stop(
+                await self.repository.create_stop(
                     day_id=day.day_id,
                     place_id=resolved_place_id,
                     place_snapshot=_build_place_snapshot(stop_data),
@@ -226,7 +226,7 @@ class ItineraryService:
 
     async def get_candidate_pool_by_trip_id(self, trip_id: str) -> dict | None:
         """Load the stored candidate pool for a trip's latest itinerary."""
-        itinerary = await self.repo.get_by_trip_id(trip_id)
+        itinerary = await self.repository.get_by_trip_id(trip_id)
         if itinerary and itinerary.candidate_pool_json:
             return itinerary.candidate_pool_json
         return None
@@ -255,7 +255,7 @@ class ItineraryService:
             )
             return {"itinerary_id": None, "stops_created": 0}
 
-        existing = await self.repo.get_by_trip_id(trip_id)
+        existing = await self.repository.get_by_trip_id(trip_id)
         if existing:
             itinerary = existing
             # Increment version when updating an existing itinerary
@@ -271,7 +271,7 @@ class ItineraryService:
             if profile:
                 profile.updated_at = func.now()
         else:
-            itinerary = await self.repo.create_itinerary(trip_id)
+            itinerary = await self.repository.create_itinerary(trip_id)
 
         stops_created = await self.create_stops_from_ai_days(
             itinerary_id=itinerary.itinerary_id,

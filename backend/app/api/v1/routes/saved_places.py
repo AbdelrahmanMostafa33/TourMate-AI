@@ -12,7 +12,7 @@ from app.models.saved_place import SavedPlace
 from app.models.place import Place
 from app.schemas.saved_place import SavedPlaceCreate, SavedPlaceResponse
 
-from app.repositories.place_repo import PlaceRepository
+from app.repositories.place_repository import PlaceRepository
 
 router = APIRouter()
 

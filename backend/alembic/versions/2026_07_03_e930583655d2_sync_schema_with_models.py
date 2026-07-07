@@ -124,6 +124,9 @@ def upgrade() -> None:
     op.drop_constraint(op.f('payments_booking_id_key'), 'payments', type_='unique')
     op.drop_index(op.f('ix_payments_booking_id'), table_name='payments')
     op.create_index(op.f('ix_payments_booking_id'), 'payments', ['booking_id'], unique=True)
+    # The enum type is not created by any earlier revision; create it first.
+    sa.Enum('hotel', 'restaurant', 'attraction', name='place_category').create(
+        op.get_bind(), checkfirst=True)
     op.alter_column('places', 'category',
                existing_type=sa.VARCHAR(),
                type_=sa.Enum('hotel', 'restaurant', 'attraction', name='place_category'),
