@@ -53,7 +53,7 @@ rectangle "Pipeline Layer" as PipelineLayer #f3e5f5 {
 
   rectangle "Hotel Agent\n(ai_engine/agents/)\n(hotel_agent.py)\n\nrun_hotel_selection()\nsimulated pool matching\nrule-based + LLM" as HotelAgent
 
-  rectangle "Flight Selection\n(ai_engine/agents/)\n(flight_selection_agent.py)\n\nsearch_flights_for_trip()\nformat_flight_options()\nextract_flight_selection()\nAmadeus API" as FlightAgent
+  rectangle "Flight Selection\n(ai_engine/agents/)\n(flight_selection_agent.py)\n\nsearch_flights_for_trip()\nformat_flight_options()\nextract_flight_selection()\nDuffel API" as FlightAgent
 
   rectangle "Itinerary Modifier\n(ai_engine/agents/)\n(itinerary_modifier_agent.py)\n\nrun_itinerary_modifier()\nsurgical ADD/REMOVE/SWAP\npreference re-rank\nfull pipeline regen" as Modifier
 
@@ -70,7 +70,7 @@ rectangle "External / Infrastructure" as ExtLayer #fce4ec {
 
   rectangle "LLM Services\nGemini 2.5 Flash: planning, vision, editing\nGroq Llama 3.3 70B: router, val., reranker" as LLM
 
-  rectangle "External APIs\nAmadeus: flights (test env)\nOSRM: routing\nStripe: payments (sandbox)" as ExtAPI
+  rectangle "External APIs\nDuffel: flights (test env)\nOSRM: routing\nStripe: payments (sandbox)" as ExtAPI
 
   rectangle "LangSmith\n@traceable decorators\nAgent-level tracing" as LangSmith
 
@@ -126,7 +126,7 @@ Orchestrator -down-> Modifier : "10b edit itinerary"
 ' Step 11: External calls
 PlanAgent -down-> LLM : "11 generate itinerary"
 HotelAgent -down-> DB : "11 Match hotels from pool"
-FlightAgent -down-> ExtAPI : "11 Amadeus flights"
+FlightAgent -down-> ExtAPI : "11 Duffel flights"
 OtherAgents -down-> ExtAPI : "11 OSRM routing"
 
 ' Step 12: Results back

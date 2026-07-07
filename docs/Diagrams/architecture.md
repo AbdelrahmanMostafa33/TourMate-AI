@@ -74,7 +74,7 @@ flowchart TB
     subgraph PostApproval["✅ Post-Approval (Orchestrator)"]
         direction TB
 
-        FA["Flight Selection Agent\n───\n→ origin, destination, dates\n← Amadeus flight offers\n← selected flight booking"]
+        FA["Flight Selection Agent\n───\n→ origin, destination, dates\n← Duffel flight offers\n← selected flight booking"]
         HA["Hotel Selector\n───\n→ optimized_itinerary, candidate_places, profile\n← accommodation_suggestions"]
     end
 

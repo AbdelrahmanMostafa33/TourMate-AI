@@ -67,10 +67,25 @@ class CardEvent extends TypedWsEvent {
 class ResponseCompletedEvent extends TypedWsEvent {
   final String status; // "ok" | "error"
   final String message;
+  final String? responseId;
 
   const ResponseCompletedEvent({
     this.status = 'ok',
     this.message = '',
+    this.responseId,
+  });
+}
+
+/// AI session metadata used to resume a new chat after a socket reconnect.
+class SessionEvent extends TypedWsEvent {
+  final String sessionId;
+  final String phase;
+  final String? tripId;
+
+  const SessionEvent({
+    required this.sessionId,
+    required this.phase,
+    this.tripId,
   });
 }
 

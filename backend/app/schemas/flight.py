@@ -1,9 +1,9 @@
 """
 Flight booking Pydantic schemas.
 
-Defines request/response shapes for the Amadeus flight booking simulation
+Defines request/response shapes for Duffel flight search and booking
 feature.  Flight bookings reuse the existing ``Booking`` table with
-``booking_type=flight`` and ``provider=amadeus``, so the response schema
+``booking_type=flight`` and ``provider=duffel``, so the response schema
 unpacks flight-specific fields from the ``raw_response`` JSON column.
 """
 
@@ -22,7 +22,7 @@ from app.schemas.booking import PaymentResponse
 # ─── City / Airport Autocomplete ──────────────────────────────────────────────
 
 class CitySearchResult(BaseModel):
-    """A single city or airport returned from the Amadeus autocomplete API."""
+    """A single city or airport returned from Duffel place suggestions."""
 
     iata_code: str
     city_name: str
@@ -34,7 +34,7 @@ class CitySearchResult(BaseModel):
 # ─── Search ───────────────────────────────────────────────────────────────────
 
 class FlightSearchRequest(BaseModel):
-    """Search parameters for flight offers via Amadeus.
+    """Search parameters for flight offers via Duffel.
 
     ``origin`` and ``destination`` accept **either**:
     - A 3-letter IATA code (``\"CAI\"``)
@@ -149,7 +149,7 @@ class FlightBookInitiateRequest(BaseModel):
 
     The frontend sends the ``raw_offer`` directly (from search results) and
     ``trip_id``.  The server generates an internal ``offer_id``, prices the
-    flight via Amadeus, saves the priced offer in memory, and creates a
+    flight via Duffel, refreshes the offer from its provider, and creates a
     Stripe PaymentIntent with ``automatic_payment_methods`` enabled.
     """
 
@@ -184,8 +184,8 @@ class FlightBookConfirmRequest(BaseModel):
 
     The frontend sends back the ``payment_intent_id`` from Stripe (after
     the Payment Sheet completes), the exact ``priced_offer`` from the
-    initiate response, and traveler details for the Amadeus booking.
-    Nothing is saved to the DB unless BOTH Stripe and Amadeus succeed.
+    initiate response, and traveler details for the Duffel booking.
+    Nothing is saved to the DB unless both Stripe and Duffel succeed.
     """
 
     payment_intent_id: str
@@ -227,7 +227,8 @@ class FlightBookingResponse(BaseModel):
     airline_name: str | None = None
     flight_number: str | None = None
     cabin_class: str | None = None
-    amadeus_order_id: str | None = None
+    duffel_order_id: str | None = None
+    amadeus_order_id: str | None = None  # Legacy bookings created before the provider switch.
 
     payment: Optional[PaymentResponse] = None
 
@@ -254,6 +255,7 @@ class FlightBookingResponse(BaseModel):
             airline_name=raw.get("airline_name"),
             flight_number=raw.get("flight_number"),
             cabin_class=raw.get("cabin_class"),
+            duffel_order_id=raw.get("duffel_order_id"),
             amadeus_order_id=raw.get("amadeus_order_id"),
             payment=PaymentResponse.model_validate(booking.payment)
             if booking.payment else None,

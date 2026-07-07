@@ -93,7 +93,7 @@ quadrantChart
 | Multi-Day Itinerary | ✅ AI-generated | ✅ | ❌ | ✅ | ✅ | ✅ Manual | ❌ |
 | Themed Day Planning | ✅ Themed | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Route Optimization | ✅ OSRM + 2-opt | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| Flight Search & Select | ✅ Amadeus | ❌ | ✅ Skyscanner | ❌ | ✅ | ❌ | ✅ Google |
+| Flight Search & Select | ✅ Duffel | ❌ | ✅ Skyscanner | ❌ | ✅ | ❌ | ✅ Google |
 | Hotel Selection | ✅ AI-recommended | ✅ Priceline | ✅ Booking.com | ❌ | ✅ | ❌ | ✅ Google |
 | Full Booking Pipeline | ✅ Pay now / later | ❌ Links out | ❌ Links out | ❌ | ❌ | ❌ | ❌ Links out |
 | Itinerary Modification | ✅ Surgical edit | ❌ Regenerate only | ❌ | ❌ | ❌ | ❌ Manual | ❌ |
@@ -229,7 +229,7 @@ graph TB
 | **Strengths (Internal)** | **Weaknesses (Internal)** |
 |---|---|
 | ✅ Multi-agent orchestration (6 specialized agents) | ❌ Limited to free-tier LLM rate limits |
-| ✅ Dual-LLM cost optimization (300x throughput) | ❌ No real-time pricing data (Amadeus sandbox) |
+| ✅ Dual-LLM cost optimization (300x throughput) | ❌ Duffel test mode has sample flight schedules and prices |
 | ✅ Full booking pipeline (chat → payment) | ❌ Smaller place database vs Google/TripAdvisor |
 | ✅ Surgical editing (10x cheaper than regen) | ❌ Limited destination coverage (seed data only) |
 | ✅ Vision-powered trip planning | ❌ No mobile app (Flutter frontend separate) |
@@ -241,7 +241,7 @@ graph TB
 | 🤖 Increasing LLM capabilities + lower costs | ⚠️ ChatGPT plugins adding structured travel planning |
 | 📈 Post-pandemic travel boom | ⚠️ Established OTAs acquiring AI startups |
 | 🎯 Niche underserved segments (budget, solo, adventure) | ⚠️ LLM hallucination risks damaging user trust |
-| 🌙 Arabic language / MENA region market gap | ⚠️ API dependency (Amadeus, OSRM, Stripe) |
+| 🌙 Arabic language / MENA region market gap | ⚠️ API dependency (Duffel, OSRM, Stripe) |
 
 ---
 

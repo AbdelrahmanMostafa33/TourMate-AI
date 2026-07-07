@@ -1,8 +1,8 @@
 """
 Tests for Flight Service and Flight API router.
 
-Uses ``unittest.mock.patch`` to mock the ``AmadeusClient`` singleton so no
-real Amadeus API calls are made during tests.
+Uses ``unittest.mock.patch`` to mock the ``DuffelClient`` singleton so no
+real Duffel API calls are made during tests.
 
 Service tests use a real ``AsyncSession`` backed by an in-memory SQLite
 database (via ``aiosqlite`` + the SQLAlchemy async engine).
@@ -64,125 +64,86 @@ async def db_session():
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# Fixtures: mock Amadeus offer data
+# Fixtures: mock Duffel offer data
 # ═══════════════════════════════════════════════════════════════════════════════
+
+def _duffel_offer(offer_id: str) -> dict:
+    return {
+        "id": offer_id,
+        "total_amount": "350.00",
+        "total_currency": "USD",
+        "base_amount": "280.00",
+        "passengers": [{"id": "pas_test", "type": "adult"}],
+        "owner": {"iata_code": "MS", "name": "EgyptAir"},
+        "slices": [{
+            "segments": [{
+                "departing_at": "2026-07-15T08:00:00",
+                "arriving_at": "2026-07-15T13:00:00",
+                "origin": {"iata_code": "CAI"},
+                "destination": {"iata_code": "DXB"},
+                "marketing_carrier_flight_number": "MS123",
+                "operating_carrier": {"iata_code": "MS", "name": "EgyptAir"},
+                "passengers": [{"cabin_class": "economy"}],
+            }],
+        }],
+        "live_mode": False,
+    }
+
+
+def _successful_stripe_intent(offer_id: str = "off_test"):
+    intent = MagicMock(status="succeeded")
+    intent.get.side_effect = lambda key, default=None: {
+        "metadata": {
+            "flight_offer_id": offer_id,
+            "flight_amount": "350.00",
+            "flight_currency": "USD",
+        }
+    }.get(key, default)
+    return intent
+
+
+@pytest.fixture(autouse=True)
+def _mock_stripe_refunds():
+    with (
+        patch("stripe.Refund.create", return_value={"id": "re_test"}),
+        patch(
+            "app.services.flight_service.duffel_client.get_order",
+            return_value={"available_actions": ["cancel"]},
+        ),
+        patch(
+            "app.services.flight_service.duffel_client.create_order_cancellation",
+            return_value={
+                "id": "can_test_001",
+                "refund_amount": "350.00",
+                "refund_currency": "USD",
+            },
+        ),
+        patch(
+            "app.services.flight_service.duffel_client.confirm_order_cancellation",
+            return_value={"id": "can_test_001"},
+        ),
+    ):
+        yield
+
 
 @pytest.fixture
 def mock_raw_offer() -> dict:
-    """A minimal fake Amadeus flight offer dict."""
-    return {
-        "id": "offer_123",
-        "validatingAirlineCodes": ["MS"],
-        "itineraries": [
-            {
-                "segments": [
-                    {
-                        "carrierCode": "MS",
-                        "number": "123",
-                        "departure": {
-                            "iataCode": "CAI",
-                            "at": "2026-07-15T08:00:00",
-                        },
-                        "arrival": {
-                            "iataCode": "DXB",
-                            "at": "2026-07-15T13:00:00",
-                        },
-                    }
-                ]
-            }
-        ],
-        "price": {
-            "total": "350.00",
-            "currency": "USD",
-            "base": "280.00",
-        },
-        "travelerPricings": [
-            {
-                "fareDetailsBySegment": [
-                    {"cabin": "ECONOMY"}
-                ]
-            }
-        ],
-    }
+    """A minimal fake Duffel flight offer dict."""
+    return _duffel_offer("off_test")
 
 
 @pytest.fixture
 def mock_order_response() -> dict:
-    """A minimal fake Amadeus flight order response."""
-    return {
-        "id": "amadeus_order_001",
-        "itineraries": [
-            {
-                "segments": [
-                    {
-                        "carrierCode": "MS",
-                        "number": "123",
-                        "departure": {
-                            "iataCode": "CAI",
-                            "at": "2026-07-15T08:00:00",
-                        },
-                        "arrival": {
-                            "iataCode": "DXB",
-                            "at": "2026-07-15T13:00:00",
-                        },
-                    }
-                ]
-            }
-        ],
-        "price": {
-            "total": "350.00",
-            "currency": "USD",
-            "base": "280.00",
-        },
-        "travelerPricings": [
-            {
-                "fareDetailsBySegment": [
-                    {"cabin": "ECONOMY"}
-                ]
-            }
-        ],
-    }
+    """A minimal fake Duffel flight order response."""
+    return {"id": "ord_test_001", "booking_reference": "ABC123"}
 
 
 @pytest.fixture
 def mock_priced_offer() -> dict:
-    """A minimal fake priced offer dict (with validatingAirlineCodes)."""
-    return {
-        "validatingAirlineCodes": ["MS"],
-        "price": {
-            "total": "350.00",
-            "currency": "USD",
-            "base": "280.00",
-        },
-        "itineraries": [
-            {
-                "segments": [
-                    {
-                        "carrierCode": "MS",
-                        "number": "123",
-                        "departure": {
-                            "iataCode": "CAI",
-                            "at": "2026-07-15T08:00:00",
-                        },
-                        "arrival": {
-                            "iataCode": "DXB",
-                            "at": "2026-07-15T13:00:00",
-                        },
-                    }
-                ]
-            }
-        ],
-        "travelerPricings": [
-            {
-                "fareDetailsBySegment": [
-                    {"cabin": "ECONOMY"}
-                ]
-            }
-        ],
-    }
+    """A minimal fake refreshed Duffel offer."""
+    return _duffel_offer("off_test")
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
 # Helper: create a confirmed booking in DB via confirm_flight_booking
 # ═══════════════════════════════════════════════════════════════════════════════
 
@@ -194,7 +155,7 @@ async def _create_test_booking(
     trip_id: str = "trip_001",
     user_id: str = "user_001",
 ) -> Booking:
-    """Convenience helper: mock Stripe + Amadeus and call confirm_flight_booking."""
+    """Convenience helper: mock Stripe + Duffel and call confirm_flight_booking."""
     data = FlightBookConfirmRequest(
         payment_intent_id="pi_test_succeeded",
         priced_offer=mock_priced,
@@ -207,12 +168,11 @@ async def _create_test_booking(
         traveler_phone="+201234567890",
     )
 
-    with patch("app.services.flight_service.amadeus_client") as mock_client:
-        mock_client.book_flight.return_value = mock_order
-        mock_client._client.reference_data.airlines.get.side_effect = Exception("No airline data")
-
+    with patch("app.services.flight_service.duffel_client") as mock_client:
+        mock_client.get_offer.return_value = mock_priced
+        mock_client.create_order.return_value = mock_order
         with patch("stripe.PaymentIntent.retrieve") as mock_retrieve:
-            mock_retrieve.return_value = type("obj", (), {"status": "succeeded"})()
+            mock_retrieve.return_value = _successful_stripe_intent()
 
             booking = await svc.confirm_flight_booking(user_id, data)
 
@@ -230,7 +190,7 @@ async def test_search_flights_returns_parsed_offers(
     db_session: AsyncSession,
     mock_raw_offer: dict,
 ):
-    """Mock Amadeus search and verify the results are parsed into FlightOfferItem."""
+    """Mock Duffel search and verify the results are parsed into FlightOfferItem."""
     svc = FlightService(db_session)
 
     with patch.object(
@@ -246,7 +206,7 @@ async def test_search_flights_returns_parsed_offers(
             destination_iata="DXB",
             departure_at=datetime(2026, 7, 15, 8, 0, 0),
             arrival_at=datetime(2026, 7, 15, 13, 0, 0),
-            cabin_class="ECONOMY",
+            cabin_class="economy",
             total_price=350.00,
             currency="USD",
             price_per_adult=280.00,
@@ -272,12 +232,11 @@ async def test_search_flights_integration(
     db_session: AsyncSession,
     mock_raw_offer: dict,
 ):
-    """Integration test: mock amadeus_client.search_flights and verify parsing."""
+    """Integration test: mock duffel_client.search_flights and verify parsing."""
     svc = FlightService(db_session)
 
-    with patch("app.services.flight_service.amadeus_client") as mock_client:
+    with patch("app.services.flight_service.duffel_client") as mock_client:
         mock_client.search_flights.return_value = [mock_raw_offer]
-        mock_client._client.reference_data.airlines.get.side_effect = Exception("No airline data")
 
         data = FlightSearchRequest(
             origin="CAI",
@@ -298,7 +257,7 @@ async def test_search_flights_integration(
         assert item.destination_iata == "DXB"
         assert item.total_price == 350.00
         assert item.currency == "USD"
-        assert item.cabin_class == "ECONOMY"
+        assert item.cabin_class == "economy"
 
         mock_client.search_flights.assert_called_once_with(
             origin="CAI",
@@ -339,17 +298,17 @@ async def test_confirm_flight_booking_creates_confirmed_booking(
         traveler_phone="+201234567890",
     )
 
-    with patch("app.services.flight_service.amadeus_client") as mock_client:
-        mock_client.book_flight.return_value = mock_order_response
-        mock_client._client.reference_data.airlines.get.side_effect = Exception("No airline data")
+    with patch("app.services.flight_service.duffel_client") as mock_client:
+        mock_client.get_offer.return_value = mock_priced_offer
+        mock_client.create_order.return_value = mock_order_response
 
         with patch("stripe.PaymentIntent.retrieve") as mock_retrieve:
-            mock_retrieve.return_value = type("obj", (), {"status": "succeeded"})()
+            mock_retrieve.return_value = _successful_stripe_intent()
 
             booking = await svc.confirm_flight_booking(user_id, data)
 
     assert booking.booking_type == BookingType.flight
-    assert booking.provider == BookingProvider.amadeus
+    assert booking.provider == BookingProvider.duffel
     assert booking.status == BookingStatus.confirmed
     assert booking.trip_id == trip_id
     assert booking.user_id == user_id
@@ -359,14 +318,14 @@ async def test_confirm_flight_booking_creates_confirmed_booking(
     assert raw["origin_iata"] == "CAI"
     assert raw["destination_iata"] == "DXB"
     assert raw["flight_number"] == "MS123"
-    assert raw["cabin_class"] == "ECONOMY"
-    assert raw["amadeus_order_id"] == "amadeus_order_001"
+    assert raw["cabin_class"] == "economy"
+    assert raw["duffel_order_id"] == "ord_test_001"
 
     # Check financial fields from priced offer
     assert booking.total_cost == 350.00
     assert booking.currency == "USD"
 
-    mock_client.book_flight.assert_called_once()
+    mock_client.create_order.assert_called_once()
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -483,10 +442,10 @@ async def test_flight_booking_response_from_booking(
     assert response.booking_id == booking.booking_id
     assert response.origin_iata == "CAI"
     assert response.destination_iata == "DXB"
-    assert response.airline_name == "MS"  # fallback to code when lookup fails
+    assert response.airline_name == "EgyptAir"
     assert response.flight_number == "MS123"
-    assert response.cabin_class == "ECONOMY"
-    assert response.amadeus_order_id == "amadeus_order_001"
+    assert response.cabin_class == "economy"
+    assert response.duffel_order_id == "ord_test_001"
     assert response.status == BookingStatus.confirmed
     assert response.total_cost == 350.00
     assert response.currency == "USD"
@@ -524,51 +483,44 @@ def test_flight_book_confirm_request_validates_gender():
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# Fixtures: mock Amadeus location / city data
+# Fixtures: mock Duffel location / city data
 # ═══════════════════════════════════════════════════════════════════════════════
 
 @pytest.fixture
 def mock_location_city_data() -> list[dict]:
-    """Mock Amadeus reference_data.locations response for city search."""
+    """Mock Duffel place suggestions for city search."""
     return [
         {
-            "iataCode": "CAI",
-            "name": "CAIRO INTL",
-            "subType": "AIRPORT",
-            "address": {
-                "cityName": "CAIRO",
-                "countryName": "EGYPT",
-            },
+            "iata_code": "CAI",
+            "name": "Cairo International Airport",
+            "type": "airport",
+            "city_name": "Cairo",
+            "iata_country_code": "EG",
         },
         {
-            "iataCode": "CAI",
-            "name": "CAIRO",
-            "subType": "CITY",
-            "address": {
-                "cityName": "CAIRO",
-                "countryName": "EGYPT",
-            },
+            "iata_code": "CAI",
+            "name": "Cairo",
+            "type": "city",
+            "city_name": "Cairo",
+            "iata_country_code": "EG",
         },
     ]
 
 
 @pytest.fixture
 def mock_location_airport_data() -> list[dict]:
-    """Mock Amadeus location response for airport-only search."""
+    """Mock Duffel airport place suggestion."""
     return [
         {
-            "iataCode": "LHR",
-            "name": "HEATHROW",
-            "subType": "AIRPORT",
-            "address": {
-                "cityName": "LONDON",
-                "countryName": "UNITED KINGDOM",
-            },
+            "iata_code": "LHR",
+            "name": "Heathrow Airport",
+            "type": "airport",
+            "city_name": "London",
+            "iata_country_code": "GB",
         },
     ]
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
 # Tests: FlightService.search_cities  (city autocomplete)
 # ═══════════════════════════════════════════════════════════════════════════════
 
@@ -577,11 +529,11 @@ async def test_search_cities_returns_parsed_results(
     db_session: AsyncSession,
     mock_location_city_data: list[dict],
 ):
-    """Mock Amadeus location search and verify parsed CitySearchResult."""
+    """Mock Duffel location search and verify parsed CitySearchResult."""
     svc = FlightService(db_session)
 
-    with patch("app.services.flight_service.amadeus_client") as mock_client:
-        mock_client.search_cities.return_value = mock_location_city_data
+    with patch("app.services.flight_service.duffel_client") as mock_client:
+        mock_client.search_places.return_value = mock_location_city_data
 
         results = await svc.search_cities("cairo", max_results=5)
 
@@ -589,23 +541,23 @@ async def test_search_cities_returns_parsed_results(
         item = results[0]
         assert isinstance(item, CitySearchResult)
         assert item.iata_code == "CAI"
-        assert item.city_name == "CAIRO"
-        assert item.airport_name == "CAIRO INTL"
-        assert item.country_name == "EGYPT"
+        assert item.city_name == "Cairo"
+        assert item.airport_name == "Cairo International Airport"
+        assert item.country_name == "EG"
         assert item.sub_type == "AIRPORT"
 
-        mock_client.search_cities.assert_called_once_with("cairo", max_results=5)
+        mock_client.search_places.assert_called_once_with("cairo", max_results=5)
 
 
 @pytest.mark.asyncio
 async def test_search_cities_empty_results(
     db_session: AsyncSession,
 ):
-    """When Amadeus returns nothing, search_cities should return empty list."""
+    """When Duffel returns nothing, search_cities should return empty list."""
     svc = FlightService(db_session)
 
-    with patch("app.services.flight_service.amadeus_client") as mock_client:
-        mock_client.search_cities.return_value = []
+    with patch("app.services.flight_service.duffel_client") as mock_client:
+        mock_client.search_places.return_value = []
 
         results = await svc.search_cities("zzzzzcity", max_results=5)
         assert results == []
@@ -618,11 +570,10 @@ async def test_search_cities_filters_no_iata(
     """Results without iataCode should be filtered out."""
     svc = FlightService(db_session)
 
-    with patch("app.services.flight_service.amadeus_client") as mock_client:
-        mock_client.search_cities.return_value = [
-            {"name": "Nowhere", "subType": "CITY", "address": {}},
-            {"iataCode": "ABC", "name": "Airport ABC", "subType": "AIRPORT",
-             "address": {"cityName": "ABC", "countryName": "XYZ"}},
+    with patch("app.services.flight_service.duffel_client") as mock_client:
+        mock_client.search_places.return_value = [
+            {"name": "Nowhere", "type": "city"},
+            {"iata_code": "ABC", "name": "Airport ABC", "type": "airport", "city_name": "ABC"},
         ]
 
         results = await svc.search_cities("test", max_results=5)
@@ -639,34 +590,32 @@ async def test_resolve_city_to_iata_success(
     db_session: AsyncSession,
     mock_location_city_data: list[dict],
 ):
-    """City name should be resolved to the first IATA code from Amadeus.
+    """City name should be resolved to the first IATA code from Duffel.
 
-    Uses a city NOT in the CITY_TO_IATA dictionary so the Amadeus lookup
+    Uses a city NOT in the CITY_TO_IATA dictionary so the Duffel lookup
     path is exercised ("cairo" hits the dict shortcut).
     """
     svc = FlightService(db_session)
 
-    with patch("app.services.flight_service.amadeus_client") as mock_client:
-        # Mock Amadeus to return data for "aswan" (not in CITY_TO_IATA)
-        mock_client.search_cities.return_value = [
+    with patch("app.services.flight_service.duffel_client") as mock_client:
+        # Mock Duffel to return data for "aswan" (not in CITY_TO_IATA)
+        mock_client.search_places.return_value = [
             {
-                "iataCode": "ASW",
+                "iata_code": "ASW",
                 "name": "ASWAN INTL",
-                "subType": "AIRPORT",
-                "address": {
-                    "cityName": "ASWAN",
-                    "countryName": "EGYPT",
-                },
+                "type": "airport",
+                "city_name": "Aswan",
+                "iata_country_code": "EG",
             },
         ]
 
         result = svc.resolve_city_to_iata("aswan")
         assert isinstance(result, CitySearchResult)
         assert result.iata_code == "ASW"
-        assert result.city_name == "ASWAN"
-        assert result.country_name == "EGYPT"
+        assert result.city_name == "Aswan"
+        assert result.country_name == "EG"
 
-        mock_client.search_cities.assert_called_once_with("aswan", max_results=5)
+        mock_client.search_places.assert_called_once_with("aswan", max_results=5)
 
 
 @pytest.mark.asyncio
@@ -676,8 +625,8 @@ async def test_resolve_city_to_iata_not_found(
     """When no matching city is found, should raise ValueError."""
     svc = FlightService(db_session)
 
-    with patch("app.services.flight_service.amadeus_client") as mock_client:
-        mock_client.search_cities.return_value = []
+    with patch("app.services.flight_service.duffel_client") as mock_client:
+        mock_client.search_places.return_value = []
 
         with pytest.raises(ValueError, match="Could not resolve city name"):
             svc.resolve_city_to_iata("nonexistent")
@@ -690,9 +639,9 @@ async def test_resolve_city_to_iata_skips_no_iata(
     """Results without iataCode should be skipped."""
     svc = FlightService(db_session)
 
-    with patch("app.services.flight_service.amadeus_client") as mock_client:
-        mock_client.search_cities.return_value = [
-            {"name": "No IATA", "subType": "CITY", "address": {}},
+    with patch("app.services.flight_service.duffel_client") as mock_client:
+        mock_client.search_places.return_value = [
+            {"name": "No IATA", "type": "city"},
         ]
 
         with pytest.raises(ValueError, match="Could not resolve city name"):
@@ -731,7 +680,7 @@ async def test_get_trip_context_basic(
     db_session.add(trip)
     await db_session.commit()
 
-    with patch("app.services.flight_service.amadeus_client") as mock_client:
+    with patch("app.services.flight_service.duffel_client") as mock_client:
         # Mock location search to return different results for each city
         def mock_search_cities(keyword: str, max_results: int = 5):
             if keyword.lower() == "cairo":
@@ -746,7 +695,7 @@ async def test_get_trip_context_basic(
                     }
                 ]
             return []
-        mock_client.search_cities.side_effect = mock_search_cities
+        mock_client.search_places.side_effect = mock_search_cities
 
         context = await svc.get_trip_context("trip_ctx_001", "user_ctx_001")
 
@@ -777,8 +726,8 @@ async def test_get_trip_context_no_home_city(
     db_session.add(trip)
     await db_session.commit()
 
-    with patch("app.services.flight_service.amadeus_client") as mock_client:
-        mock_client.search_cities.return_value = [
+    with patch("app.services.flight_service.duffel_client") as mock_client:
+        mock_client.search_places.return_value = [
             {
                 "iataCode": "CDG",
                 "name": "CHARLES DE GAULLE",

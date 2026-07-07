@@ -35,10 +35,6 @@ def _apply_accommodation_change(slots, new_type: str, star_class: int | None = N
     slots.accommodation_preferences = current
     if star_class is not None:
         slots.preferred_hotel_star_class = star_class
-    logger.info(
-        "[DEBUG_HOTEL_CARD] _apply_accommodation_change: new_type=%s star_class=%s result_prefs=%s",
-        new_type, star_class, slots.accommodation_preferences,
-    )
 
 def _is_flight_change_request(message: str, extracted: dict) -> dict | None:
     """Detect trip-type/date edits for the existing flight-selection workflow.
@@ -174,14 +170,14 @@ def _apply_flight_change_updates(state: ConversationState, updates: dict) -> Non
 def _flight_change_acknowledgment(updates: dict) -> str:
     """Build a short acknowledgement to prefix the refreshed flight search."""
     if updates.get("is_round_trip") is False:
-        return "Got it - switching to one-way."
+        return "I'll switch this to a one-way flight."
     if updates.get("return_date"):
-        return f"Got it - updating the return date to {updates['return_date']}."
+        return f"I'll use {updates['return_date']} as your return date."
     if updates.get("is_round_trip") is True:
-        return "Got it - switching to round-trip."
+        return "I'll look for a round-trip flight."
     if updates.get("travel_dates"):
-        return "Got it - updating the flight date."
-    return "Got it - updating the flight search."
+        return "I'll update the departure date."
+    return "I'll update the flight search with those details."
 
 def _is_cabin_class_request(modification_request: str) -> str | None:
     """Detect if the user is asking for a specific cabin class during flight selection.

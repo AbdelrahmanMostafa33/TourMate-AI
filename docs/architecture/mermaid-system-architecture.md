@@ -76,7 +76,7 @@ flowchart TB
     subgraph External["🔌 External Integrations"]
         direction LR
         E1["Firebase Auth<br/><i>JWT verification</i>"]
-        E2["Amadeus API<br/><i>Flight search/booking</i>"]
+        E2["Duffel API<br/><i>Flight search/booking</i>"]
         E3["Stripe<br/><i>Payment processing</i>"]
         E4["OSRM<br/><i>Open Source Routing</i>"]
         E5["Google Gemini 2.5 Pro<br/><i>LLM + Vision</i>"]

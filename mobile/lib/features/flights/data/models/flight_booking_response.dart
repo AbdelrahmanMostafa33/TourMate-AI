@@ -1,5 +1,7 @@
 import 'package:equatable/equatable.dart';
-import '../../../../features/bookings/data/models/booking_models.dart' show PaymentResponse;
+
+import '../../../../features/bookings/data/models/booking_models.dart'
+    show PaymentResponse;
 import 'city_search_result.dart';
 import 'flight_offer.dart';
 
@@ -18,9 +20,11 @@ class SmartFlightSearchResponse extends Equatable {
   factory SmartFlightSearchResponse.fromJson(Map<String, dynamic> json) {
     return SmartFlightSearchResponse(
       origin: CitySearchResult.fromJson(json['origin'] as Map<String, dynamic>),
-      destination:
-          CitySearchResult.fromJson(json['destination'] as Map<String, dynamic>),
-      offers: (json['offers'] as List<dynamic>?)
+      destination: CitySearchResult.fromJson(
+        json['destination'] as Map<String, dynamic>,
+      ),
+      offers:
+          (json['offers'] as List<dynamic>?)
               ?.map((e) => FlightOffer.fromJson(e as Map<String, dynamic>))
               .toList() ??
           [],
@@ -80,10 +84,18 @@ class FlightBookInitiateResponse extends Equatable {
 
   @override
   List<Object?> get props => [
-        clientSecret, paymentIntentId, amount, currency,
-        originIata, destinationIata, departureAt, arrivalAt,
-        airlineName, flightNumber, cabinClass,
-      ];
+    clientSecret,
+    paymentIntentId,
+    amount,
+    currency,
+    originIata,
+    destinationIata,
+    departureAt,
+    arrivalAt,
+    airlineName,
+    flightNumber,
+    cabinClass,
+  ];
 }
 
 /// Matches the backend FlightBookingResponse schema (used for confirm + get + list responses).
@@ -103,6 +115,7 @@ class FlightBookingConfirmResponse extends Equatable {
   final String? airlineName;
   final String? flightNumber;
   final String? cabinClass;
+  final String? duffelOrderId;
   final String? amadeusOrderId;
   final PaymentResponse? payment;
 
@@ -122,6 +135,7 @@ class FlightBookingConfirmResponse extends Equatable {
     this.airlineName,
     this.flightNumber,
     this.cabinClass,
+    this.duffelOrderId,
     this.amadeusOrderId,
     this.payment,
   });
@@ -143,6 +157,7 @@ class FlightBookingConfirmResponse extends Equatable {
       airlineName: json['airline_name'] as String?,
       flightNumber: json['flight_number'] as String?,
       cabinClass: json['cabin_class'] as String?,
+      duffelOrderId: json['duffel_order_id'] as String?,
       amadeusOrderId: json['amadeus_order_id'] as String?,
       payment: json['payment'] != null
           ? PaymentResponse.fromJson(json['payment'] as Map<String, dynamic>)
@@ -152,11 +167,25 @@ class FlightBookingConfirmResponse extends Equatable {
 
   @override
   List<Object?> get props => [
-        bookingId, tripId, userId, status, totalCost, currency,
-        confirmationNumber, startDatetime, endDatetime, createdAt,
-        originIata, destinationIata, airlineName, flightNumber,
-        cabinClass, amadeusOrderId, payment,
-      ];
+    bookingId,
+    tripId,
+    userId,
+    status,
+    totalCost,
+    currency,
+    confirmationNumber,
+    startDatetime,
+    endDatetime,
+    createdAt,
+    originIata,
+    destinationIata,
+    airlineName,
+    flightNumber,
+    cabinClass,
+    duffelOrderId,
+    amadeusOrderId,
+    payment,
+  ];
 }
 
 // PaymentResponse is imported from booking_models.dart to avoid duplication.
@@ -201,9 +230,14 @@ class TripFlightContext extends Equatable {
 
   @override
   List<Object?> get props => [
-        tripId, tripName, homeCity, homeCityIata,
-        destinationCity, destinationIata,
-        suggestedDepartureDate, suggestedReturnDate,
-        suggestedAdults,
-      ];
+    tripId,
+    tripName,
+    homeCity,
+    homeCityIata,
+    destinationCity,
+    destinationIata,
+    suggestedDepartureDate,
+    suggestedReturnDate,
+    suggestedAdults,
+  ];
 }

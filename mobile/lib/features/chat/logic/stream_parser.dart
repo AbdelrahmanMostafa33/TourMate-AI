@@ -75,6 +75,16 @@ class StreamParser {
         return ResponseCompletedEvent(
           status: data['status'] as String? ?? 'ok',
           message: data['message'] as String? ?? '',
+          responseId: responseId,
+        );
+
+      case 'conversation.session':
+        final sessionId = data['session_id'] as String?;
+        if (sessionId == null || sessionId.isEmpty) return null;
+        return SessionEvent(
+          sessionId: sessionId,
+          phase: data['phase'] as String? ?? 'greeting',
+          tripId: data['trip_id'] as String?,
         );
 
       // ── Structured cards ─────────────────────────────────────────

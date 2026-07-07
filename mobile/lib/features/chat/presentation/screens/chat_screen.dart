@@ -1,9 +1,11 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:dio/dio.dart';
 import 'package:google_fonts/google_fonts.dart';
+
 import '../../../../app/app_theme.dart';
 import '../../../../core/theme/design_tokens.dart';
 import '../../../../core/network/service_locator.dart';
@@ -249,14 +251,18 @@ class _ChatViewState extends State<_ChatView>
         : 'Pick the first one';
 
     // DEBUG: Log the flight object's rawOffer status
-    debugPrint('[ChatScreen] _selectFlight — flight type=${flight.runtimeType}, rawOffer type=${flight?.rawOffer.runtimeType}, rawOffer isEmpty=${flight?.rawOffer is Map ? (flight!.rawOffer as Map).isEmpty : "N/A"}, rawOffer keys=${flight?.rawOffer is Map ? (flight!.rawOffer as Map).keys.take(10).toList() : "N/A"}');
+    debugPrint(
+      '[ChatScreen] _selectFlight — flight type=${flight.runtimeType}, rawOffer type=${flight?.rawOffer.runtimeType}, rawOffer isEmpty=${flight?.rawOffer is Map ? (flight!.rawOffer as Map).isEmpty : "N/A"}, rawOffer keys=${flight?.rawOffer is Map ? (flight!.rawOffer as Map).keys.take(10).toList() : "N/A"}',
+    );
 
     // Store the selected flight's raw_offer so Pay Now can use it
     final rawOffer = flight?.rawOffer;
     if (rawOffer is Map<String, dynamic> && rawOffer.isNotEmpty) {
       cubit.setFlightBookingData(rawOffer);
     } else {
-      debugPrint('[ChatScreen] ⚠️ No raw_offer on selected flight — Pay Now will only cover hotel');
+      debugPrint(
+        '[ChatScreen] ⚠️ No raw_offer on selected flight — Pay Now will only cover hotel',
+      );
     }
 
     cubit.sendMessage(msg);
@@ -271,6 +277,29 @@ class _ChatViewState extends State<_ChatView>
   ///     → POST /bookings/combined/confirm (no hotel_booking_id)
   ///   - Hotel only: POST /bookings/combined/initiate (no flight) → Stripe sheet
   ///     → POST /bookings/combined/confirm (no priced_offer)
+  String _bookingErrorMessage(Object error) {
+    if (error is DioException) {
+      final responseData = error.response?.data;
+      final detail = responseData is Map ? responseData['detail'] : null;
+      if (detail is String && detail.trim().isNotEmpty) {
+        return detail.trim();
+      }
+      if (detail is Map) {
+        final message = detail['message'];
+        if (message is String && message.trim().isNotEmpty) {
+          return message.trim();
+        }
+      }
+
+      final statusCode = error.response?.statusCode;
+      if (statusCode != null) {
+        return 'Booking could not be completed (HTTP $statusCode). Please try again.';
+      }
+      return 'Could not reach the booking service. Check your connection and try again.';
+    }
+    return 'Booking could not be completed. Please try again.';
+  }
+
   Future<void> _onBookingPayNow(ChatCubit cubit) async {
     debugPrint('[ChatScreen] _onBookingPayNow CALLED');
     final messenger = ScaffoldMessenger.of(context);
@@ -289,12 +318,16 @@ class _ChatViewState extends State<_ChatView>
     final hasFlight = rawOffer != null && rawOffer.isNotEmpty;
     final hasHotel = hotelInfo != null;
 
-    debugPrint('[ChatScreen] Pay Now — hasFlight=$hasFlight, hasHotel=$hasHotel');
+    debugPrint(
+      '[ChatScreen] Pay Now — hasFlight=$hasFlight, hasHotel=$hasHotel',
+    );
 
     if (!hasFlight && !hasHotel) {
       if (context.mounted) {
-        AppSnackbar.error(context,
-            'Please select both or at least one (flight / hotel) before paying.');
+        AppSnackbar.error(
+          context,
+          'Please select both or at least one (flight / hotel) before paying.',
+        );
       }
       return;
     }
@@ -305,37 +338,30 @@ class _ChatViewState extends State<_ChatView>
     String currency = 'USD';
     if (hasHotel) {
       placeId = hotelInfo['place_id'] as String?;
-      totalCost = (hotelInfo['total_cost'] as num?)?.toDouble() ??
-          (hotelInfo['nightly_rate'] as num?)?.toDouble() ?? 0;
+      totalCost =
+          (hotelInfo['total_cost'] as num?)?.toDouble() ??
+          (hotelInfo['nightly_rate'] as num?)?.toDouble() ??
+          0;
       currency = hotelInfo['currency'] as String? ?? 'USD';
 
       if (placeId == null || placeId.isEmpty || totalCost <= 0) {
         if (context.mounted) {
           AppSnackbar.error(
-              context, 'Hotel info is incomplete. Please re-select the hotel.');
+            context,
+            'Hotel info is incomplete. Please re-select the hotel.',
+          );
         }
         return;
       }
     }
 
     // ── Step 1: Update trip status ────────────────────────
-    try {
-      await locator<ApiServices>().updateTripStatus(
-        tripId,
-        {'status': 'awaiting_booking'},
-      );
-    } catch (e) {
-      debugPrint('[ChatScreen] updateTripStatus failed: $e');
-    }
-
     final dio = locator<Dio>();
 
     try {
       // ── Step 2: Combined initiate ──────────────────────
       // Build body dynamically — only include what's available
-      final initiateBody = <String, dynamic>{
-        'trip_id': tripId,
-      };
+      final initiateBody = <String, dynamic>{'trip_id': tripId};
       if (hasFlight) {
         initiateBody['raw_offer'] = rawOffer;
       }
@@ -345,18 +371,35 @@ class _ChatViewState extends State<_ChatView>
         initiateBody['hotel_currency'] = currency;
       }
 
-      debugPrint('[ChatScreen] Calling POST /bookings/combined/initiate (flight=$hasFlight, hotel=$hasHotel)...');
-      final initiateResp =
-          await dio.post('/api/v1/bookings/combined/initiate', data: initiateBody);
+      debugPrint(
+        '[ChatScreen] Calling POST /bookings/combined/initiate (flight=$hasFlight, hotel=$hasHotel)...',
+      );
+      final initiateResp = await dio.post(
+        '/api/v1/bookings/combined/initiate',
+        data: initiateBody,
+      );
 
       final initData = initiateResp.data as Map<String, dynamic>;
       final clientSecret = initData['client_secret'] as String;
       final pricedOffer = initData['priced_offer']; // null when hotel-only
-      final hotelBookingId = initData['hotel_booking_id']; // null when flight-only
-      debugPrint('[ChatScreen] Combined initiate OK: PI=${initData['payment_intent_id']}, '
-          'combined_amount=${initData['combined_amount']} ${initData['currency']}');
+      final hotelBookingId =
+          initData['hotel_booking_id']; // null when flight-only
+      debugPrint(
+        '[ChatScreen] Combined initiate OK: PI=${initData['payment_intent_id']}, '
+        'combined_amount=${initData['combined_amount']} ${initData['currency']}',
+      );
 
       // ── Step 3: Open Stripe Payment Sheet (ONCE) ───────
+      // Do not mark the trip as awaiting payment until the backend has
+      // successfully created the PaymentIntent.
+      try {
+        await locator<ApiServices>().updateTripStatus(tripId, {
+          'status': 'awaiting_booking',
+        });
+      } catch (e) {
+        debugPrint('[ChatScreen] updateTripStatus failed: $e');
+      }
+
       final paymentService = locator<PaymentService>();
       debugPrint('[ChatScreen] Opening Stripe Payment Sheet...');
       final paymentSuccess = await paymentService.payWithStripeSheet(
@@ -368,12 +411,24 @@ class _ChatViewState extends State<_ChatView>
         if (mounted) {
           messenger.showSnackBar(
             SnackBar(
-              content: const Text('No problem, you can pay anytime. Your booking is saved.'),
+              content: const Text(
+                'No problem, you can pay anytime. Your booking is saved.',
+              ),
               backgroundColor: tm.info,
               behavior: SnackBarBehavior.floating,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(RadiusTokens.xl2)),
-              margin: const EdgeInsets.fromLTRB(Spacing.xl3, 0, Spacing.xl3, Spacing.xl5),
-              padding: const EdgeInsets.symmetric(horizontal: Spacing.xl3, vertical: Spacing.xl2),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(RadiusTokens.xl2),
+              ),
+              margin: const EdgeInsets.fromLTRB(
+                Spacing.xl3,
+                0,
+                Spacing.xl3,
+                Spacing.xl5,
+              ),
+              padding: const EdgeInsets.symmetric(
+                horizontal: Spacing.xl3,
+                vertical: Spacing.xl2,
+              ),
               duration: const Duration(seconds: 4),
               dismissDirection: DismissDirection.horizontal,
             ),
@@ -421,8 +476,10 @@ class _ChatViewState extends State<_ChatView>
       }
 
       debugPrint('[ChatScreen] Calling POST /bookings/combined/confirm...');
-      final confirmResp =
-          await dio.post('/api/v1/bookings/combined/confirm', data: confirmBody);
+      final confirmResp = await dio.post(
+        '/api/v1/bookings/combined/confirm',
+        data: confirmBody,
+      );
 
       debugPrint('[ChatScreen] Combined confirm OK: ${confirmResp.data}');
 
@@ -433,8 +490,8 @@ class _ChatViewState extends State<_ChatView>
       final label = (hasFlight && hasHotel)
           ? 'Flight + Hotel'
           : hasFlight
-              ? 'Flight'
-              : 'Hotel';
+          ? 'Flight'
+          : 'Hotel';
 
       if (mounted) {
         messenger.showSnackBar(
@@ -442,17 +499,25 @@ class _ChatViewState extends State<_ChatView>
             content: Text('✅ $label booked!'),
             backgroundColor: tm.success,
             behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(RadiusTokens.xl2)),
-            margin: const EdgeInsets.fromLTRB(Spacing.xl3, 0, Spacing.xl3, Spacing.xl5),
-            padding: const EdgeInsets.symmetric(horizontal: Spacing.xl3, vertical: Spacing.xl2),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(RadiusTokens.xl2),
+            ),
+            margin: const EdgeInsets.fromLTRB(
+              Spacing.xl3,
+              0,
+              Spacing.xl3,
+              Spacing.xl5,
+            ),
+            padding: const EdgeInsets.symmetric(
+              horizontal: Spacing.xl3,
+              vertical: Spacing.xl2,
+            ),
             duration: const Duration(seconds: 3),
             dismissDirection: DismissDirection.horizontal,
           ),
         );
         navigator.push(
-          MaterialPageRoute(
-            builder: (_) => TripDetailScreen(tripId: tripId),
-          ),
+          MaterialPageRoute(builder: (_) => TripDetailScreen(tripId: tripId)),
         );
       }
     } catch (e) {
@@ -460,12 +525,26 @@ class _ChatViewState extends State<_ChatView>
       if (mounted) {
         messenger.showSnackBar(
           SnackBar(
-            content: Text('Booking failed: ${e.toString().replaceFirst(RegExp(r'^.+?: '), '')}'),
+            content: Text(
+              'Booking failed: ${_bookingErrorMessage(e)}',
+              maxLines: 4,
+              overflow: TextOverflow.ellipsis,
+            ),
             backgroundColor: tm.error,
             behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(RadiusTokens.xl2)),
-            margin: const EdgeInsets.fromLTRB(Spacing.xl3, 0, Spacing.xl3, Spacing.xl5),
-            padding: const EdgeInsets.symmetric(horizontal: Spacing.xl3, vertical: Spacing.xl2),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(RadiusTokens.xl2),
+            ),
+            margin: const EdgeInsets.fromLTRB(
+              Spacing.xl3,
+              0,
+              Spacing.xl3,
+              Spacing.xl5,
+            ),
+            padding: const EdgeInsets.symmetric(
+              horizontal: Spacing.xl3,
+              vertical: Spacing.xl2,
+            ),
             duration: const Duration(seconds: 4),
             dismissDirection: DismissDirection.horizontal,
           ),
@@ -473,8 +552,6 @@ class _ChatViewState extends State<_ChatView>
       }
     }
   }
-
-
 
   /// Called when the user taps "Do It Later" on the booking card.
   /// Creates pending booking records + sets trip status so bookings
@@ -495,20 +572,27 @@ class _ChatViewState extends State<_ChatView>
     // ── 1. Create pending hotel booking ────────────────────────────
     if (hotelInfo != null) {
       final placeId = hotelInfo['place_id'] as String?;
-      final totalCost = (hotelInfo['total_cost'] as num?)?.toDouble() ??
-          (hotelInfo['nightly_rate'] as num?)?.toDouble() ?? 0;
+      final totalCost =
+          (hotelInfo['total_cost'] as num?)?.toDouble() ??
+          (hotelInfo['nightly_rate'] as num?)?.toDouble() ??
+          0;
       final currency = hotelInfo['currency'] as String? ?? 'USD';
 
       if (placeId != null && placeId.isNotEmpty && totalCost > 0) {
         try {
-          await dio.post('/api/v1/bookings/', data: {
-            'trip_id': tripId,
-            'booking_type': 'hotel',
-            'place_id': placeId,
-            'total_cost': totalCost,
-            'currency': currency,
-          });
-          debugPrint('[ChatScreen] Created pending hotel booking for trip $tripId');
+          await dio.post(
+            '/api/v1/bookings/',
+            data: {
+              'trip_id': tripId,
+              'booking_type': 'hotel',
+              'place_id': placeId,
+              'total_cost': totalCost,
+              'currency': currency,
+            },
+          );
+          debugPrint(
+            '[ChatScreen] Created pending hotel booking for trip $tripId',
+          );
         } catch (e) {
           error = e.toString();
           debugPrint('[ChatScreen] Failed to create pending hotel booking: $e');
@@ -520,30 +604,55 @@ class _ChatViewState extends State<_ChatView>
     final hasFlight = rawOffer != null && rawOffer.isNotEmpty;
     if (hasFlight) {
       try {
-        // Extract flight details from Amadeus raw_offer
+        // Duffel offers use total_amount / slices; keep the legacy shape
+        // fallback so older saved chat offers can still be recorded.
         final price = rawOffer['price'] as Map<String, dynamic>? ?? {};
-        final totalCost = double.tryParse(price['total']?.toString() ?? '') ?? 0;
-        final currency = price['currency'] as String? ?? 'USD';
+        final totalCost =
+            double.tryParse(
+              (rawOffer['total_amount'] ?? price['total']).toString(),
+            ) ??
+            0;
+        final currency =
+            (rawOffer['total_currency'] ?? price['currency'] ?? 'USD')
+                as String;
 
-        // Extract departure/arrival from first itinerary's segments
-        final itineraries = rawOffer['itineraries'] as List? ?? [];
         String? startDatetime;
         String? endDatetime;
-        if (itineraries.isNotEmpty) {
-          final segments = itineraries[0]['segments'] as List? ?? [];
+        final slices = rawOffer['slices'] as List? ?? [];
+        if (slices.isNotEmpty) {
+          final firstSlice = slices.first as Map<String, dynamic>? ?? {};
+          final segments = firstSlice['segments'] as List? ?? [];
           if (segments.isNotEmpty) {
             final firstSeg = segments[0] as Map<String, dynamic>? ?? {};
             final lastSeg = segments.last as Map<String, dynamic>? ?? {};
-            final dep = firstSeg['departure'] as Map<String, dynamic>? ?? {};
-            final arr = lastSeg['arrival'] as Map<String, dynamic>? ?? {};
-            startDatetime = dep['at'] as String?;
-            endDatetime = arr['at'] as String?;
+            startDatetime = firstSeg['departing_at'] as String?;
+            endDatetime = lastSeg['arriving_at'] as String?;
           }
+        } else {
+          final itineraries = rawOffer['itineraries'] as List? ?? [];
+          if (itineraries.isNotEmpty) {
+            final itinerary = itineraries.first as Map<String, dynamic>? ?? {};
+            final segments = itinerary['segments'] as List? ?? [];
+            if (segments.isNotEmpty) {
+              final firstSeg = segments[0] as Map<String, dynamic>? ?? {};
+              final lastSeg = segments.last as Map<String, dynamic>? ?? {};
+              final dep = firstSeg['departure'] as Map<String, dynamic>? ?? {};
+              final arr = lastSeg['arrival'] as Map<String, dynamic>? ?? {};
+              startDatetime = dep['at'] as String?;
+              endDatetime = arr['at'] as String?;
+            }
+          }
+        }
+
+        if (totalCost <= 0) {
+          throw StateError('Selected flight offer has no usable price.');
         }
 
         final flightBody = <String, dynamic>{
           'trip_id': tripId,
           'booking_type': 'flight',
+          'provider': 'duffel',
+          if (rawOffer['id'] is String) 'provider_reference': rawOffer['id'],
           'total_cost': totalCost,
           'currency': currency,
         };
@@ -551,7 +660,9 @@ class _ChatViewState extends State<_ChatView>
         if (endDatetime != null) flightBody['end_datetime'] = endDatetime;
 
         await dio.post('/api/v1/bookings/', data: flightBody);
-        debugPrint('[ChatScreen] Created pending flight booking for trip $tripId');
+        debugPrint(
+          '[ChatScreen] Created pending flight booking for trip $tripId',
+        );
       } catch (e) {
         error = e.toString();
         debugPrint('[ChatScreen] Failed to create pending flight booking: $e');
@@ -561,10 +672,9 @@ class _ChatViewState extends State<_ChatView>
     // ── 3. Update trip status ───────────────────────────────────────
     String? patchError;
     try {
-      await locator<ApiServices>().updateTripStatus(
-        tripId,
-        {'status': 'awaiting_booking'},
-      );
+      await locator<ApiServices>().updateTripStatus(tripId, {
+        'status': 'awaiting_booking',
+      });
     } catch (e) {
       patchError = e.toString();
       debugPrint('[ChatScreen] updateTripStatus (book later) failed: $e');
@@ -577,9 +687,19 @@ class _ChatViewState extends State<_ChatView>
           content: Text('Could not save booking: $error.'),
           backgroundColor: tm.error,
           behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(RadiusTokens.xl2)),
-          margin: const EdgeInsets.fromLTRB(Spacing.xl3, 0, Spacing.xl3, Spacing.xl5),
-          padding: const EdgeInsets.symmetric(horizontal: Spacing.xl3, vertical: Spacing.xl2),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(RadiusTokens.xl2),
+          ),
+          margin: const EdgeInsets.fromLTRB(
+            Spacing.xl3,
+            0,
+            Spacing.xl3,
+            Spacing.xl5,
+          ),
+          padding: const EdgeInsets.symmetric(
+            horizontal: Spacing.xl3,
+            vertical: Spacing.xl2,
+          ),
           duration: const Duration(seconds: 4),
           dismissDirection: DismissDirection.horizontal,
         ),
@@ -590,9 +710,19 @@ class _ChatViewState extends State<_ChatView>
           content: Text('Could not update trip status: $patchError.'),
           backgroundColor: tm.error,
           behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(RadiusTokens.xl2)),
-          margin: const EdgeInsets.fromLTRB(Spacing.xl3, 0, Spacing.xl3, Spacing.xl5),
-          padding: const EdgeInsets.symmetric(horizontal: Spacing.xl3, vertical: Spacing.xl2),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(RadiusTokens.xl2),
+          ),
+          margin: const EdgeInsets.fromLTRB(
+            Spacing.xl3,
+            0,
+            Spacing.xl3,
+            Spacing.xl5,
+          ),
+          padding: const EdgeInsets.symmetric(
+            horizontal: Spacing.xl3,
+            vertical: Spacing.xl2,
+          ),
           duration: const Duration(seconds: 4),
           dismissDirection: DismissDirection.horizontal,
         ),
@@ -600,12 +730,24 @@ class _ChatViewState extends State<_ChatView>
     } else if (mounted) {
       messenger.showSnackBar(
         SnackBar(
-          content: const Text('Booking saved! Pay whenever you\'re ready. Find it in the Bookings tab.'),
+          content: const Text(
+            'Booking saved! Pay whenever you\'re ready. Find it in the Bookings tab.',
+          ),
           backgroundColor: tm.success,
           behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(RadiusTokens.xl2)),
-          margin: const EdgeInsets.fromLTRB(Spacing.xl3, 0, Spacing.xl3, Spacing.xl5),
-          padding: const EdgeInsets.symmetric(horizontal: Spacing.xl3, vertical: Spacing.xl2),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(RadiusTokens.xl2),
+          ),
+          margin: const EdgeInsets.fromLTRB(
+            Spacing.xl3,
+            0,
+            Spacing.xl3,
+            Spacing.xl5,
+          ),
+          padding: const EdgeInsets.symmetric(
+            horizontal: Spacing.xl3,
+            vertical: Spacing.xl2,
+          ),
           duration: const Duration(seconds: 4),
           dismissDirection: DismissDirection.horizontal,
         ),
@@ -639,63 +781,73 @@ class _ChatViewState extends State<_ChatView>
                 builder: (context, state) {
                   return state.when(
                     initial: () => const SizedBox(),
-                    loading: () =>
-                        const Center(child: TMLoadingIndicator(message: 'Connecting...')),
-                    connected: (messages, isTyping, refreshToken, isReconnecting) {
-                      if (messages.isEmpty && !isTyping) {
-                        return _buildEmptyState();
-                      }
+                    loading: () => const Center(
+                      child: TMLoadingIndicator(message: 'Connecting...'),
+                    ),
+                    connected:
+                        (messages, isTyping, refreshToken, isReconnecting) {
+                          if (messages.isEmpty && !isTyping) {
+                            return _buildEmptyState();
+                          }
 
-                      final steps = cubit.pipelineSteps;
-                      final showTyping = isTyping && steps.isEmpty;
-                      final showPipeline = isTyping && steps.isNotEmpty;
-                      final itemCount = messages.length +
-                          (showPipeline ? 1 : 0) +
-                          (showTyping ? 1 : 0);
+                          final steps = cubit.pipelineSteps;
+                          final showTyping = isTyping && steps.isEmpty;
+                          final showPipeline = isTyping && steps.isNotEmpty;
+                          final itemCount =
+                              messages.length +
+                              (showPipeline ? 1 : 0) +
+                              (showTyping ? 1 : 0);
 
-                      if (messages.length != _lastMessageCount) {
-                        _lastMessageCount = messages.length;
-                        _scrollToBottom();
-                      } else if (refreshToken != _lastRefreshToken) {
-                        _lastRefreshToken = refreshToken;
-                        _scrollToBottom();
-                      } else if (isTyping && messages.isNotEmpty) {
-                        _scrollToBottom();
-                      }
+                          if (messages.length != _lastMessageCount) {
+                            _lastMessageCount = messages.length;
+                            _scrollToBottom();
+                          } else if (refreshToken != _lastRefreshToken) {
+                            _lastRefreshToken = refreshToken;
+                            _scrollToBottom();
+                          } else if (isTyping && messages.isNotEmpty) {
+                            _scrollToBottom();
+                          }
 
-                      return Column(
-                        children: [
-                          if (isReconnecting) const _ReconnectingBanner(),
-                          Expanded(
-                            child: ListView.builder(
-                              controller: _scrollController,
-                              padding: const EdgeInsets.all(Spacing.xl),
-                              itemCount: itemCount,
-                              itemBuilder: (_, i) {
-                                if (showPipeline && i == messages.length) {
-                                  return PipelineProgressWidget(steps: steps);
-                                }
-                                if (showTyping && i == messages.length) {
-                                  return const _TypingIndicator();
-                                }
-                                return MessageBubble(
-                                key: ValueKey('msg-$i'),
-                                msg: messages[i],
-                                onApproveItinerary: () => _sendApprove(cubit),
-                                onSelectHotel: (hotel) => _selectHotel(cubit, hotel),
-                                onSelectFlight: (flight) => _selectFlight(cubit, flight),
-                                onBookingPayNow: () => _onBookingPayNow(cubit),
-                                onBookingLater: () => _onBookingLater(cubit),
-                                onPlanTrip: () => _onPlanTrip(cubit),
-                                onModifyPreferences: _onModifyPreferences,
-                                onStartFresh: () => _onStartFresh(cubit),
-                              );
-                              },
-                            ),
-                          ),
-                        ],
-                      );
-                    },
+                          return Column(
+                            children: [
+                              if (isReconnecting) const _ReconnectingBanner(),
+                              Expanded(
+                                child: ListView.builder(
+                                  controller: _scrollController,
+                                  padding: const EdgeInsets.all(Spacing.xl),
+                                  itemCount: itemCount,
+                                  itemBuilder: (_, i) {
+                                    if (showPipeline && i == messages.length) {
+                                      return PipelineProgressWidget(
+                                        steps: steps,
+                                      );
+                                    }
+                                    if (showTyping && i == messages.length) {
+                                      return const _TypingIndicator();
+                                    }
+                                    return MessageBubble(
+                                      key: ValueKey('msg-$i'),
+                                      msg: messages[i],
+                                      onApproveItinerary: () =>
+                                          _sendApprove(cubit),
+                                      onSelectHotel: (hotel) =>
+                                          _selectHotel(cubit, hotel),
+                                      onSelectFlight: (flight) =>
+                                          _selectFlight(cubit, flight),
+                                      onBookingPayNow: () =>
+                                          _onBookingPayNow(cubit),
+                                      onBookingLater: () =>
+                                          _onBookingLater(cubit),
+                                      onPlanTrip: () => _onPlanTrip(cubit),
+                                      onModifyPreferences: _onModifyPreferences,
+                                      onStartFresh: () => _onStartFresh(cubit),
+                                    );
+                                  },
+                                ),
+                              ),
+                            ],
+                          );
+                        },
                     error: (msg) => _buildError(msg, cubit),
                   );
                 },
@@ -720,10 +872,17 @@ class _ChatViewState extends State<_ChatView>
           children: [
             // Premium header
             Container(
-              padding: const EdgeInsets.fromLTRB(Spacing.xl4, Spacing.xl5, Spacing.xl4, Spacing.xl3),
+              padding: const EdgeInsets.fromLTRB(
+                Spacing.xl4,
+                Spacing.xl5,
+                Spacing.xl4,
+                Spacing.xl3,
+              ),
               width: double.infinity,
               decoration: BoxDecoration(
-                border: Border(bottom: BorderSide(color: tm.divider, width: 0.5)),
+                border: Border(
+                  bottom: BorderSide(color: tm.divider, width: 0.5),
+                ),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -739,9 +898,16 @@ class _ChatViewState extends State<_ChatView>
                             end: Alignment.bottomRight,
                           ),
                           borderRadius: BorderRadius.circular(RadiusTokens.lg),
-                          border: Border.all(color: tm.sapphire.withValues(alpha: 0.3), width: 0.5),
+                          border: Border.all(
+                            color: tm.sapphire.withValues(alpha: 0.3),
+                            width: 0.5,
+                          ),
                         ),
-                        child: Icon(Icons.chat_bubble_outline, color: tm.sapphireLight, size: 18),
+                        child: Icon(
+                          Icons.chat_bubble_outline,
+                          color: tm.sapphireLight,
+                          size: 18,
+                        ),
                       ),
                       const SizedBox(width: Spacing.xl),
                       Text(
@@ -758,7 +924,10 @@ class _ChatViewState extends State<_ChatView>
                   const SizedBox(height: Spacing.xs),
                   Text(
                     '${widget.chatSessions.length} conversations',
-                    style: GoogleFonts.inter(fontSize: 13, color: tm.textTertiary),
+                    style: GoogleFonts.inter(
+                      fontSize: 13,
+                      color: tm.textTertiary,
+                    ),
                   ),
                   const SizedBox(height: Spacing.xl3),
                   SizedBox(
@@ -768,7 +937,11 @@ class _ChatViewState extends State<_ChatView>
                         Navigator.pop(context);
                         _startNewChat();
                       },
-                      icon: Icon(Icons.add_rounded, size: 18, color: tm.brandWhite),
+                      icon: Icon(
+                        Icons.add_rounded,
+                        size: 18,
+                        color: tm.brandWhite,
+                      ),
                       label: Text(
                         'New Chat',
                         style: GoogleFonts.inter(fontWeight: FontWeight.w600),
@@ -778,9 +951,14 @@ class _ChatViewState extends State<_ChatView>
                         foregroundColor: tm.brandWhite,
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(RadiusTokens.xl),
-                          side: BorderSide(color: tm.sapphire.withValues(alpha: 0.3), width: 0.5),
+                          side: BorderSide(
+                            color: tm.sapphire.withValues(alpha: 0.3),
+                            width: 0.5,
+                          ),
                         ),
-                        padding: const EdgeInsets.symmetric(vertical: Spacing.xl),
+                        padding: const EdgeInsets.symmetric(
+                          vertical: Spacing.xl,
+                        ),
                         elevation: 0,
                       ),
                     ),
@@ -792,25 +970,27 @@ class _ChatViewState extends State<_ChatView>
             // Chat sessions list
             Expanded(
               child: widget.loadingSessions
-                  ? const Center(child: TMLoadingIndicator(message: 'Loading chats...'))
+                  ? const Center(
+                      child: TMLoadingIndicator(message: 'Loading chats...'),
+                    )
                   : widget.chatSessions.isEmpty
-                      ? TMEmptyState(
-                          icon: Icons.chat_bubble_outline,
-                          title: 'No past chats yet',
-                          subtitle: 'Start a new conversation with TourMate',
-                        )
-                      : ListView.separated(
-                          padding: const EdgeInsets.symmetric(vertical: Spacing.sm),
-                          itemCount: widget.chatSessions.length,
-                          separatorBuilder: (_, _) => Divider(
-                            height: 1,
-                            indent: Spacing.xl4,
-                            endIndent: Spacing.xl4,
-                            color: tm.divider,
-                          ),
-                          itemBuilder: (_, i) =>
-                              _buildSidebarItem(widget.chatSessions[i]),
-                        ),
+                  ? TMEmptyState(
+                      icon: Icons.chat_bubble_outline,
+                      title: 'No past chats yet',
+                      subtitle: 'Start a new conversation with TourMate',
+                    )
+                  : ListView.separated(
+                      padding: const EdgeInsets.symmetric(vertical: Spacing.sm),
+                      itemCount: widget.chatSessions.length,
+                      separatorBuilder: (_, _) => Divider(
+                        height: 1,
+                        indent: Spacing.xl4,
+                        endIndent: Spacing.xl4,
+                        color: tm.divider,
+                      ),
+                      itemBuilder: (_, i) =>
+                          _buildSidebarItem(widget.chatSessions[i]),
+                    ),
             ),
           ],
         ),
@@ -829,7 +1009,10 @@ class _ChatViewState extends State<_ChatView>
         _openSession(session);
       },
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: Spacing.xl4, vertical: Spacing.xl2),
+        padding: const EdgeInsets.symmetric(
+          horizontal: Spacing.xl4,
+          vertical: Spacing.xl2,
+        ),
         child: Row(
           children: [
             Container(
@@ -843,7 +1026,9 @@ class _ChatViewState extends State<_ChatView>
                 borderRadius: BorderRadius.circular(RadiusTokens.lg),
               ),
               child: Icon(
-                tripInfo != null ? Icons.card_travel : Icons.chat_bubble_outline,
+                tripInfo != null
+                    ? Icons.card_travel
+                    : Icons.chat_bubble_outline,
                 size: 16,
                 color: tm.sapphireLight,
               ),
@@ -867,7 +1052,10 @@ class _ChatViewState extends State<_ChatView>
                     const SizedBox(height: Spacing.xxs),
                     Text(
                       lastMessage,
-                      style: GoogleFonts.inter(fontSize: 12, color: tm.textTertiary),
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        color: tm.textTertiary,
+                      ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -917,7 +1105,11 @@ class _ChatViewState extends State<_ChatView>
                     borderRadius: BorderRadius.circular(RadiusTokens.lg),
                     border: Border.all(color: tm.borderLight),
                   ),
-                  child: Icon(Icons.arrow_back_rounded, color: tm.textPrimary, size: 18),
+                  child: Icon(
+                    Icons.arrow_back_rounded,
+                    color: tm.textPrimary,
+                    size: 18,
+                  ),
                 ),
               ),
             ),
@@ -934,11 +1126,17 @@ class _ChatViewState extends State<_ChatView>
                     borderRadius: BorderRadius.circular(RadiusTokens.lg),
                     border: Border.all(color: tm.borderLight),
                   ),
-                  child: Icon(Icons.menu_rounded, color: tm.textPrimary, size: 18),
+                  child: Icon(
+                    Icons.menu_rounded,
+                    color: tm.textPrimary,
+                    size: 18,
+                  ),
                 ),
               ),
             ),
-          const SizedBox(width: Spacing.lg),          // Logo — standalone brand mark, no container
+          const SizedBox(
+            width: Spacing.lg,
+          ), // Logo — standalone brand mark, no container
           Image.asset(
             'assets/images/Logo.png',
             width: 38,
@@ -966,10 +1164,7 @@ class _ChatViewState extends State<_ChatView>
 
   Widget _buildError(String msg, ChatCubit cubit) {
     debugPrint('[ChatScreen] _buildError: $msg');
-    return TMErrorState(
-      message: msg,
-      onRetry: () => cubit.reconnect(),
-    );
+    return TMErrorState(message: msg, onRetry: () => cubit.reconnect());
   }
 
   Widget _buildEmptyState() {
@@ -983,23 +1178,25 @@ class _ChatViewState extends State<_ChatView>
             opacity: Tween<double>(begin: 0.0, end: 1.0).animate(
               CurvedAnimation(
                 parent: _emptyAnimController,
-                curve:
-                    const Interval(0.0, 0.25, curve: Curves.easeOut),
+                curve: const Interval(0.0, 0.25, curve: Curves.easeOut),
               ),
             ),
             child: SlideTransition(
-              position: Tween<Offset>(
-                begin: const Offset(0, 0.3),
-                end: Offset.zero,
-              ).animate(
-                CurvedAnimation(
-                  parent: _emptyAnimController,
-                  curve: const Interval(0.0, 0.25, curve: Curves.easeOutCubic),
-                ),
-              ),
-              child: const AssistantAvatar(
-                size: AssistantAvatarSize.xlarge,
-              ),
+              position:
+                  Tween<Offset>(
+                    begin: const Offset(0, 0.3),
+                    end: Offset.zero,
+                  ).animate(
+                    CurvedAnimation(
+                      parent: _emptyAnimController,
+                      curve: const Interval(
+                        0.0,
+                        0.25,
+                        curve: Curves.easeOutCubic,
+                      ),
+                    ),
+                  ),
+              child: const AssistantAvatar(size: AssistantAvatarSize.xlarge),
             ),
           ),
           const SizedBox(height: Spacing.xl6),
@@ -1008,20 +1205,24 @@ class _ChatViewState extends State<_ChatView>
             opacity: Tween<double>(begin: 0.0, end: 1.0).animate(
               CurvedAnimation(
                 parent: _emptyAnimController,
-                curve:
-                    const Interval(0.08, 0.33, curve: Curves.easeOut),
+                curve: const Interval(0.08, 0.33, curve: Curves.easeOut),
               ),
             ),
             child: SlideTransition(
-              position: Tween<Offset>(
-                begin: const Offset(0, 0.25),
-                end: Offset.zero,
-              ).animate(
-                CurvedAnimation(
-                  parent: _emptyAnimController,
-                  curve: const Interval(0.08, 0.33, curve: Curves.easeOutCubic),
-                ),
-              ),
+              position:
+                  Tween<Offset>(
+                    begin: const Offset(0, 0.25),
+                    end: Offset.zero,
+                  ).animate(
+                    CurvedAnimation(
+                      parent: _emptyAnimController,
+                      curve: const Interval(
+                        0.08,
+                        0.33,
+                        curve: Curves.easeOutCubic,
+                      ),
+                    ),
+                  ),
               child: Text(
                 "Where to today?",
                 style: GoogleFonts.inter(
@@ -1039,20 +1240,24 @@ class _ChatViewState extends State<_ChatView>
             opacity: Tween<double>(begin: 0.0, end: 1.0).animate(
               CurvedAnimation(
                 parent: _emptyAnimController,
-                curve:
-                    const Interval(0.16, 0.41, curve: Curves.easeOut),
+                curve: const Interval(0.16, 0.41, curve: Curves.easeOut),
               ),
             ),
             child: SlideTransition(
-              position: Tween<Offset>(
-                begin: const Offset(0, 0.2),
-                end: Offset.zero,
-              ).animate(
-                CurvedAnimation(
-                  parent: _emptyAnimController,
-                  curve: const Interval(0.16, 0.41, curve: Curves.easeOutCubic),
-                ),
-              ),
+              position:
+                  Tween<Offset>(
+                    begin: const Offset(0, 0.2),
+                    end: Offset.zero,
+                  ).animate(
+                    CurvedAnimation(
+                      parent: _emptyAnimController,
+                      curve: const Interval(
+                        0.16,
+                        0.41,
+                        curve: Curves.easeOutCubic,
+                      ),
+                    ),
+                  ),
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 40),
                 child: Text.rich(
@@ -1071,8 +1276,7 @@ class _ChatViewState extends State<_ChatView>
                         ),
                       ),
                       const TextSpan(
-                        text:
-                            ", I'm your TourMate concierge. Ask me anything about your next adventure.",
+                        text: ", I'm your TourMate concierge. Ask me anything about your next adventure.",
                       ),
                     ],
                   ),
@@ -1087,20 +1291,24 @@ class _ChatViewState extends State<_ChatView>
             opacity: Tween<double>(begin: 0.0, end: 1.0).animate(
               CurvedAnimation(
                 parent: _emptyAnimController,
-                curve:
-                    const Interval(0.24, 0.49, curve: Curves.easeOut),
+                curve: const Interval(0.24, 0.49, curve: Curves.easeOut),
               ),
             ),
             child: SlideTransition(
-              position: Tween<Offset>(
-                begin: const Offset(0, 0.15),
-                end: Offset.zero,
-              ).animate(
-                CurvedAnimation(
-                  parent: _emptyAnimController,
-                  curve: const Interval(0.24, 0.49, curve: Curves.easeOutCubic),
-                ),
-              ),
+              position:
+                  Tween<Offset>(
+                    begin: const Offset(0, 0.15),
+                    end: Offset.zero,
+                  ).animate(
+                    CurvedAnimation(
+                      parent: _emptyAnimController,
+                      curve: const Interval(
+                        0.24,
+                        0.49,
+                        curve: Curves.easeOutCubic,
+                      ),
+                    ),
+                  ),
               child: Container(
                 width: 48,
                 height: 2,
@@ -1124,14 +1332,21 @@ class _ChatViewState extends State<_ChatView>
               final cubit = context.read<ChatCubit>();
               cubit.sendMessage(message);
             },
-          ),            const SizedBox(height: Spacing.xl8),
+          ),
+          const SizedBox(height: Spacing.xl8),
         ],
       ),
     );
   }
+
   Widget _buildInputBar(ChatCubit cubit) {
     return Container(
-      padding: EdgeInsets.fromLTRB(Spacing.xl3, Spacing.sm, Spacing.xl3, Spacing.xl4),
+      padding: EdgeInsets.fromLTRB(
+        Spacing.xl3,
+        Spacing.sm,
+        Spacing.xl3,
+        Spacing.xl4,
+      ),
       decoration: BoxDecoration(
         color: tm.brandWhite,
         border: Border(top: BorderSide(color: tm.divider, width: 0.5)),
@@ -1171,7 +1386,11 @@ class _ChatViewState extends State<_ChatView>
                           color: tm.deepNavy.withValues(alpha: 0.6),
                           shape: BoxShape.circle,
                         ),
-                        child: Icon(Icons.close, color: tm.brandWhite, size: 14),
+                        child: Icon(
+                          Icons.close,
+                          color: tm.brandWhite,
+                          size: 14,
+                        ),
                       ),
                     ),
                   ),
@@ -1179,7 +1398,10 @@ class _ChatViewState extends State<_ChatView>
               ),
             ),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: Spacing.xl2, vertical: Spacing.xxs),
+            padding: const EdgeInsets.symmetric(
+              horizontal: Spacing.xl2,
+              vertical: Spacing.xxs,
+            ),
             decoration: BoxDecoration(
               color: tm.surface,
               borderRadius: BorderRadius.circular(RadiusTokens.xl2 + 14),
@@ -1194,7 +1416,11 @@ class _ChatViewState extends State<_ChatView>
                   child: IconButton(
                     padding: EdgeInsets.zero,
                     constraints: const BoxConstraints(),
-                    icon: Icon(Icons.camera_alt_outlined, size: 20, color: tm.textTertiary),
+                    icon: Icon(
+                      Icons.camera_alt_outlined,
+                      size: 20,
+                      color: tm.textTertiary,
+                    ),
                     onPressed: _pickImage,
                     splashRadius: 20,
                   ),
@@ -1208,12 +1434,20 @@ class _ChatViewState extends State<_ChatView>
                     textInputAction: TextInputAction.newline,
                     decoration: InputDecoration(
                       hintText: "Ask your travel concierge...",
-                      hintStyle: GoogleFonts.inter(color: tm.textTertiary, fontSize: 15),
+                      hintStyle: GoogleFonts.inter(
+                        color: tm.textTertiary,
+                        fontSize: 15,
+                      ),
                       border: InputBorder.none,
                       isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(vertical: Spacing.lg),
+                      contentPadding: const EdgeInsets.symmetric(
+                        vertical: Spacing.lg,
+                      ),
                     ),
-                    style: GoogleFonts.inter(fontSize: 15, color: tm.textPrimary),
+                    style: GoogleFonts.inter(
+                      fontSize: 15,
+                      color: tm.textPrimary,
+                    ),
                     onSubmitted: (_) => _sendMessage(cubit),
                   ),
                 ),
@@ -1239,7 +1473,11 @@ class _ChatViewState extends State<_ChatView>
                   child: IconButton(
                     padding: EdgeInsets.zero,
                     constraints: const BoxConstraints(),
-                    icon: Icon(Icons.send_rounded, size: 18, color: tm.brandWhite),
+                    icon: Icon(
+                      Icons.send_rounded,
+                      size: 18,
+                      color: tm.brandWhite,
+                    ),
                     onPressed: () => _sendMessage(cubit),
                     splashRadius: 20,
                   ),
@@ -1262,10 +1500,15 @@ class _ReconnectingBanner extends StatelessWidget {
     final tm = context.tm;
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: Spacing.xl3, vertical: Spacing.sm),
+      padding: const EdgeInsets.symmetric(
+        horizontal: Spacing.xl3,
+        vertical: Spacing.sm,
+      ),
       decoration: BoxDecoration(
         color: tm.deepRoyalBlue.withValues(alpha: 0.06),
-        border: Border(bottom: BorderSide(color: tm.deepRoyalBlue.withValues(alpha: 0.15))),
+        border: Border(
+          bottom: BorderSide(color: tm.deepRoyalBlue.withValues(alpha: 0.15)),
+        ),
       ),
       child: Row(
         children: [
@@ -1280,7 +1523,11 @@ class _ReconnectingBanner extends StatelessWidget {
           const SizedBox(width: Spacing.lg),
           Text(
             'Reconnecting...',
-            style: GoogleFonts.inter(fontSize: 13, fontWeight: FontWeight.w600, color: tm.deepRoyalBlue),
+            style: GoogleFonts.inter(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: tm.deepRoyalBlue,
+            ),
           ),
         ],
       ),
@@ -1322,12 +1569,14 @@ class _TypingIndicatorState extends State<_TypingIndicator>
       alignment: Alignment.centerLeft,
       child: Container(
         margin: const EdgeInsets.symmetric(vertical: Spacing.xs),
-        padding: const EdgeInsets.symmetric(horizontal: Spacing.xl3, vertical: Spacing.md),
+        padding: const EdgeInsets.symmetric(
+          horizontal: Spacing.xl3,
+          vertical: Spacing.md,
+        ),
         decoration: BoxDecoration(
           color: tm.brandWhite,
-          borderRadius: BorderRadius.circular(20).copyWith(
-            bottomLeft: const Radius.circular(RadiusTokens.xs),
-          ),
+          borderRadius: BorderRadius.circular(20)
+              .copyWith(bottomLeft: const Radius.circular(RadiusTokens.xs)),
           border: Border.all(color: tm.borderLight),
         ),
         child: Row(
@@ -1343,10 +1592,10 @@ class _TypingIndicatorState extends State<_TypingIndicator>
                   return Row(
                     mainAxisSize: MainAxisSize.min,
                     children: List.generate(3, (i) {
-                  final delay = i * 0.25;
-                  final raw = (_controller.value - delay);
-                  final sine = (math.sin(raw * 2 * math.pi) + 1) / 2;
-                  final opacity = 0.3 + sine * 0.7;
+                      final delay = i * 0.25;
+                      final raw = (_controller.value - delay);
+                      final sine = (math.sin(raw * 2 * math.pi) + 1) / 2;
+                      final opacity = 0.3 + sine * 0.7;
                       return Padding(
                         padding: EdgeInsets.only(left: i > 0 ? Spacing.sm : 0),
                         child: Opacity(

@@ -82,6 +82,28 @@ lib/features/<feature>/
 - Keep network and persistence details in `data/`, state transitions in `logic/`, and rendering and user input in `presentation/`.
 - Treat `.freezed.dart` and `.g.dart` files as generated output. Change their source model or generator annotations instead of editing generated files.
 
+## AI Conversation Boundaries
+
+Keep a conversation turn moving in one direction through explicit layers:
+
+```text
+WebSocket route -> orchestrator -> message interpreter -> action policy
+                                     -> conversation dispatcher -> flow handler
+                                     -> workflow dependency ports
+```
+
+- `orchestrator.py` owns session loading, turn serialization, progress forwarding, state saving, and text/result streaming. It does not own itinerary, flight, hotel, or edit rules.
+- `message_interpreter.py` classifies the current message and returns structured fields. Phase-specific decisions belong in `action_policy.py` and the dispatcher.
+- `action_policy.py` applies deterministic phase guards and returns explicit state updates. It does not call agents or providers.
+- `conversation_dispatcher.py` coordinates a turn, selects the phase handler, and applies state changes.
+- `conversation/flows/` owns the workflows for itinerary planning, itinerary editing, flights, and hotels. `dependencies.py` provides their provider and session ports at the request boundary.
+- `conversation_state.py` owns the serializable conversation state, pending question, and allowed phase transitions. Add persisted state fields with backward-compatible deserialization.
+- `app/api/v1/routes/chat.py` owns WebSocket framing and database side effects. Keep AI turn decisions in `ai_engine/conversation/`.
+- Each mobile chat turn carries a stable `turn_id`. The client keeps a turn queued until its completion event and resends that same ID after a disconnect. Redis stores the associated AI session and completed turn response so a retry can resume or replay the turn.
+- Image analysis is streamed as a card as soon as analysis completes. Planning progress follows it as a separate part of the same response.
+
+When a module grows, extract a named domain responsibility and give it explicit inputs. Avoid dynamic imports from the orchestrator or patch points that make one module discover another module's dependencies at runtime.
+
 ## Naming Rules
 
 | Item | Python | Dart |
@@ -96,7 +118,7 @@ Use full descriptive role names in Python module and class names:
 
 - `place_repository.py` and `PlaceRepository`
 - `flight_service.py` and `FlightService`
-- `amadeus_client.py` for the provider wrapper
+- `duffel_client.py` for the provider wrapper
 - `flight_selection_agent.py` for an AI agent
 - `chat_screen.dart`, `chat_cubit.dart`, and `chat_state.dart` for the mobile UI and state
 

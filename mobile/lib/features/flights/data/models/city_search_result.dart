@@ -1,6 +1,6 @@
 import 'package:equatable/equatable.dart';
 
-/// Matches the backend CitySearchResult schema from the Amadeus autocomplete API.
+/// Matches the backend CitySearchResult schema from Duffel place suggestions.
 class CitySearchResult extends Equatable {
   final String iataCode;
   final String cityName;
@@ -28,6 +28,10 @@ class CitySearchResult extends Equatable {
 
   @override
   List<Object?> get props => [
-        iataCode, cityName, airportName, countryName, subType,
-      ];
+    iataCode,
+    cityName,
+    airportName,
+    countryName,
+    subType,
+  ];
 }

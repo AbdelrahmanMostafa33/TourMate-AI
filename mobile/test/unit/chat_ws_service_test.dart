@@ -227,7 +227,9 @@ void main() {
       final svc = createService();
       await svc.connectNewChat();
       svc.sendMessage('hi');
-      expect(channels.last.sentMessages, contains('{"message":"hi"}'));
+      final sentMessage = channels.last.sentMessages.single as String;
+      expect(sentMessage, contains('"message":"hi"'));
+      expect(sentMessage, contains('"turn_id":"tm-'));
       svc.disconnect();
     });
 

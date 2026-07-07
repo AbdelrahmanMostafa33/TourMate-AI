@@ -135,7 +135,7 @@ async def planning_node(state: TripState) -> TripState:
         if pk:
             if result.get("error"):
                 await report_progress(pk, "Planner", "error",
-                                      "Could not create itinerary, retrying...")
+                                      "I couldn't finish the itinerary just now. Your trip details are saved.")
             else:
                 await report_progress(pk, "Planner", "done",
                                       f"Created {days} days with {total_stops} stops")

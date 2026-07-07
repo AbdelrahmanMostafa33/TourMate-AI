@@ -5,6 +5,8 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, patch, call
 
 from ai_engine.agents.flight_selection_agent import (
+    FlightLocationNotFound,
+    FlightSearchUnavailable,
     _build_city_to_iata_map,
     resolve_city_to_iata,
     search_flights_for_trip,
@@ -70,54 +72,54 @@ class TestResolveCityToIata:
     def test_multi_word_city(self):
         assert resolve_city_to_iata("Sharm el Sheikh") == "SSH"
 
-    def test_unknown_city_returns_none(self, caplog):
-        """Unknown city should fall back to Amadeus, and return None if that fails."""
+    def test_place_lookup_error_is_reported(self, caplog):
+        """A provider failure should not be presented as an unknown city."""
         import logging
         caplog.set_level(logging.WARNING)
 
-        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
-            mock_client.search_cities.side_effect = Exception("API error")
-            result = resolve_city_to_iata("Atlantis")
+        with patch("app.external.duffel_client.duffel_client") as mock_client:
+            mock_client.search_places.side_effect = Exception("API error")
+            with pytest.raises(FlightSearchUnavailable, match="Airport lookup is temporarily unavailable"):
+                resolve_city_to_iata("Atlantis")
 
-        assert result is None
         assert any("Atlantis" in rec.message for rec in caplog.records)
 
-    def test_amadeus_fallback_success(self):
-        """When local dict doesn't have the city, try Amadeus autocomplete."""
-        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
-            mock_client.search_cities.return_value = [
-                {"iataCode": "LED", "name": "Saint Petersburg"},
+    def test_duffel_fallback_success(self):
+        """When local dict doesn't have the city, try Duffel place suggestions."""
+        with patch("app.external.duffel_client.duffel_client") as mock_client:
+            mock_client.search_places.return_value = [
+                {"iata_code": "LED", "name": "Saint Petersburg", "type": "city"},
             ]
             result = resolve_city_to_iata("Saint Petersburg")
 
         assert result == "LED"
 
-    def test_amadeus_fallback_returns_none_when_empty(self):
-        """When Amadeus returns no results, return None."""
-        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
-            mock_client.search_cities.return_value = []
+    def test_duffel_fallback_returns_none_when_empty(self):
+        """When Duffel returns no places, return None."""
+        with patch("app.external.duffel_client.duffel_client") as mock_client:
+            mock_client.search_places.return_value = []
             result = resolve_city_to_iata("Unknown City")
 
         assert result is None
 
-    def test_amadeus_fallback_multiple_results(self):
-        """When Amadeus returns multiple results, use the first with an IATA code."""
-        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
-            mock_client.search_cities.return_value = [
-                {"iataCode": "", "name": "Place Without IATA"},
-                {"iataCode": "ABC", "name": "Place With IATA"},
+    def test_duffel_fallback_multiple_results(self):
+        """When Duffel returns multiple results, use the first with an IATA code."""
+        with patch("app.external.duffel_client.duffel_client") as mock_client:
+            mock_client.search_places.return_value = [
+                {"iata_code": "", "name": "Place Without IATA", "type": "airport"},
+                {"iata_code": "ABC", "name": "Place With IATA", "type": "airport"},
             ]
             result = resolve_city_to_iata("Some City")
 
         assert result == "ABC"
 
-    def test_known_city_does_not_call_amadeus(self):
-        """Known cities should be resolved locally without calling Amadeus."""
-        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
+    def test_known_city_does_not_call_duffel(self):
+        """Known cities should be resolved locally without calling Duffel."""
+        with patch("app.external.duffel_client.duffel_client") as mock_client:
             result = resolve_city_to_iata("Cairo")
 
         assert result == "CAI"
-        mock_client.search_cities.assert_not_called()
+        mock_client.search_places.assert_not_called()
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -125,7 +127,7 @@ class TestResolveCityToIata:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 def _make_raw_offer(**overrides) -> dict:
-    """Build a mock raw Amadeus offer for testing."""
+    """Build a mock legacy offer shape for compatibility testing."""
     offer = {
         "validatingAirlineCodes": ["MS"],
         "itineraries": [
@@ -159,6 +161,51 @@ def _make_raw_offer(**overrides) -> dict:
 
 
 class TestParseOffer:
+    def test_parses_duffel_round_trip_offer(self):
+        offer = {
+            "id": "off_test",
+            "owner": {"name": "Duffel Airways", "iata_code": "ZZ"},
+            "total_amount": "420.00",
+            "total_currency": "USD",
+            "base_amount": "390.00",
+            "passengers": [{"id": "pas_test"}],
+            "slices": [
+                {
+                    "duration": "PT4H",
+                    "segments": [{
+                        "departing_at": "2027-01-03T08:00:00",
+                        "arriving_at": "2027-01-03T12:00:00",
+                        "origin": {"iata_code": "DXB"},
+                        "destination": {"iata_code": "CAI"},
+                        "marketing_carrier_flight_number": "ZZ101",
+                        "operating_carrier": {"name": "Duffel Airways", "iata_code": "ZZ"},
+                        "passengers": [{"cabin_class": "economy"}],
+                    }],
+                },
+                {
+                    "segments": [{
+                        "departing_at": "2027-01-06T15:00:00",
+                        "arriving_at": "2027-01-06T19:00:00",
+                        "origin": {"iata_code": "CAI"},
+                        "destination": {"iata_code": "DXB"},
+                        "marketing_carrier_flight_number": "ZZ102",
+                        "operating_carrier": {"name": "Duffel Airways", "iata_code": "ZZ"},
+                    }],
+                },
+            ],
+        }
+
+        result = _parse_offer(offer, 0)
+
+        assert result["airline_name"] == "Duffel Airways"
+        assert result["flight_number"] == "ZZ101"
+        assert result["origin_iata"] == "DXB"
+        assert result["destination_iata"] == "CAI"
+        assert result["total_price"] == 420.0
+        assert result["price_per_adult"] == 390.0
+        assert result["return_segments"][0]["flight_number"] == "ZZ102"
+        assert result["raw_offer"] is offer
+
     def test_parses_basic_offer(self):
         offer = _make_raw_offer()
         result = _parse_offer(offer, 0)
@@ -217,8 +264,8 @@ class TestParseOffer:
         assert "2026-07-15" in result["arrival_at"]
 
     def test_airline_name_fallback_to_code(self):
-        """When Amadeus airline lookup fails, use the airline code as name."""
-        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
+        """Legacy offer parsing uses the airline code without external lookup."""
+        with patch("app.external.duffel_client.duffel_client") as mock_client:
             mock_client._client.reference_data.airlines.get.side_effect = Exception("API error")
             result = _parse_offer(_make_raw_offer(), 0)
 
@@ -469,32 +516,29 @@ class TestExtractFlightSelection:
 class TestSearchFlightsForTrip:
     @pytest.mark.asyncio
     async def test_unknown_origin_returns_empty(self):
-        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
-            mock_client.search_cities.side_effect = Exception("Unknown")
-            result = await search_flights_for_trip(
-                origin_city="Atlantis",
-                destination_city="Cairo",
-            )
+        with patch("app.external.duffel_client.duffel_client") as mock_client:
+            mock_client.search_places.return_value = []
+            with pytest.raises(FlightLocationNotFound, match="Atlantis"):
+                await search_flights_for_trip(
+                    origin_city="Atlantis",
+                    destination_city="Cairo",
+                )
 
-        assert result == []
 
     @pytest.mark.asyncio
     async def test_unknown_destination_returns_empty(self):
-        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
-            mock_client.search_cities.side_effect = [None, Exception("Unknown")]
-            # First call (origin=Cairo) needs to return something
-            # Actually, resolve_city_to_iata for "Cairo" uses local dict, doesn't call Amadeus
-            result = await search_flights_for_trip(
-                origin_city="Cairo",
-                destination_city="Atlantis",
-            )
-
-        assert result == []
+        with patch("app.external.duffel_client.duffel_client") as mock_client:
+            mock_client.search_places.return_value = []
+            with pytest.raises(FlightLocationNotFound, match="Atlantis"):
+                await search_flights_for_trip(
+                    origin_city="Cairo",
+                    destination_city="Atlantis",
+                )
 
     @pytest.mark.asyncio
     async def test_no_departure_date_uses_default(self):
         """When no departure date is given, should use a default 30-days-from-now."""
-        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
+        with patch("app.external.duffel_client.duffel_client") as mock_client:
             mock_client.search_flights.return_value = []
             await search_flights_for_trip(
                 origin_city="Cairo",
@@ -511,19 +555,19 @@ class TestSearchFlightsForTrip:
         import logging
         caplog.set_level(logging.ERROR)
 
-        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
+        with patch("app.external.duffel_client.duffel_client") as mock_client:
             mock_client.search_flights.side_effect = Exception("API timeout")
-            result = await search_flights_for_trip(
-                origin_city="Cairo",
-                destination_city="London",
-            )
+            with pytest.raises(FlightSearchUnavailable, match="Flight search provider failed"):
+                await search_flights_for_trip(
+                    origin_city="Cairo",
+                    destination_city="London",
+                )
 
-        assert result == []
         assert any("Flight search failed" in rec.message for rec in caplog.records)
 
     @pytest.mark.asyncio
     async def test_empty_results_returns_empty(self):
-        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
+        with patch("app.external.duffel_client.duffel_client") as mock_client:
             mock_client.search_flights.return_value = []
             result = await search_flights_for_trip(
                 origin_city="Cairo",
@@ -563,7 +607,7 @@ class TestSearchFlightsForTrip:
             ),
         ]
 
-        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
+        with patch("app.external.duffel_client.duffel_client") as mock_client:
             mock_client.search_flights.return_value = raw_offers
             result = await search_flights_for_trip(
                 origin_city="Cairo",
@@ -609,7 +653,7 @@ class TestSearchFlightsForTrip:
             ),
         ]
 
-        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
+        with patch("app.external.duffel_client.duffel_client") as mock_client:
             mock_client.search_flights.return_value = raw_offers
             result = await search_flights_for_trip(
                 origin_city="Cairo",
@@ -630,7 +674,7 @@ class TestSearchFlightsForTrip:
             {"bad": "offer"},   # invalid — missing keys
         ]
 
-        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
+        with patch("app.external.duffel_client.duffel_client") as mock_client:
             mock_client.search_flights.return_value = raw_offers
             result = await search_flights_for_trip(
                 origin_city="Cairo",
@@ -642,8 +686,8 @@ class TestSearchFlightsForTrip:
 
     @pytest.mark.asyncio
     async def test_passes_return_date_for_round_trip(self):
-        """Return date should be passed to Amadeus for round-trip searches."""
-        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
+        """Return date should be passed to Duffel for round-trip searches."""
+        with patch("app.external.duffel_client.duffel_client") as mock_client:
             mock_client.search_flights.return_value = []
             await search_flights_for_trip(
                 origin_city="Cairo",
@@ -658,7 +702,7 @@ class TestSearchFlightsForTrip:
     @pytest.mark.asyncio
     async def test_no_return_date_for_one_way(self):
         """When no return_date is given, it should not be in the API call."""
-        with patch("app.external.amadeus_client.amadeus_client") as mock_client:
+        with patch("app.external.duffel_client.duffel_client") as mock_client:
             mock_client.search_flights.return_value = []
             await search_flights_for_trip(
                 origin_city="Cairo",

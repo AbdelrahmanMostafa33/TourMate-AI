@@ -500,7 +500,7 @@ class TestRecoveryFromStateSnapshot:
         """When session is not in Redis and no recovery_state, fall back to active session."""
         # Create an active session
         active = ConversationState(user_id="user123", session_id="active_sess")
-        active.transition_to(ConversationPhase.ITINERARY_REVIEW)
+        active.phase = ConversationPhase.ITINERARY_REVIEW
 
         # First call to Redis.get returns None (expired session)
         # Second call returns the active session ID, third call returns its data

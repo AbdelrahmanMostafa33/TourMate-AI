@@ -310,6 +310,7 @@ class TestConversationState:
 
     def test_approve_itinerary_transitions_to_completed(self):
         state = ConversationState(user_id="user1")
+        state.transition_to(ConversationPhase.PLAN_GENERATION)
         state.set_itinerary({"days": []})
         state.approve_itinerary(itinerary_id="trip_abc")
         assert state.phase == ConversationPhase.COMPLETED
@@ -317,6 +318,7 @@ class TestConversationState:
 
     def test_reset_for_new_trip(self):
         state = ConversationState(user_id="user1")
+        state.transition_to(ConversationPhase.PLAN_GENERATION)
         state.set_itinerary({"days": []})
         state.add_user_message("Hello")
         state.approve_itinerary(itinerary_id="trip_abc")

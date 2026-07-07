@@ -128,6 +128,12 @@ def _make_valid_itinerary() -> dict:
                         "estimated_duration_minutes": 180,
                         "suggested_time_of_day": "morning",
                     },
+                    {
+                        "id": "rest_001",
+                        "why_recommended": "Dinner after the pyramids",
+                        "estimated_duration_minutes": 60,
+                        "suggested_time_of_day": "evening",
+                    },
                 ],
             },
         ],
@@ -140,7 +146,16 @@ def _make_planning_state(**overrides) -> dict:
         "user_message": "Plan me a 2-day trip to Cairo",
         "destination_city": "Cairo",
         "duration_days": 2,
-        "candidate_places": [_make_candidate(), _make_hotel_candidate(), _make_restaurant_candidate()],
+        "candidate_places": [
+            _make_candidate(),
+            _make_candidate(
+                id="place_002",
+                name="Khan El Khalili",
+                sub_category="market",
+            ),
+            _make_hotel_candidate(),
+            _make_restaurant_candidate(),
+        ],
     }
     defaults.update(overrides)
     return _make_state(**defaults)
@@ -339,7 +354,13 @@ class TestPlanningAgentEdgeCases:
         """
         full_place = _make_candidate(id="place_001")
         itinerary = _make_valid_itinerary()
-        state = _make_planning_state(candidate_places=[full_place])
+        state = _make_planning_state(
+            candidate_places=[
+                full_place,
+                _make_candidate(id="place_002", name="Khan El Khalili", sub_category="market"),
+                _make_restaurant_candidate(),
+            ]
+        )
         mock_llm = MagicMock()
         mock_llm.model_dump.return_value = itinerary
 
@@ -376,7 +397,14 @@ class TestPlanningAgentEdgeCases:
         The planner should NOT hydrate accommodation_suggestions."""
         full_hotel = _make_hotel_candidate(id="hotel_001")
         itinerary = _make_valid_itinerary()
-        state = _make_planning_state(candidate_places=[full_hotel])
+        state = _make_planning_state(
+            candidate_places=[
+                _make_candidate(),
+                _make_candidate(id="place_002", name="Khan El Khalili", sub_category="market"),
+                _make_restaurant_candidate(),
+                full_hotel,
+            ]
+        )
         mock_llm = MagicMock()
         mock_llm.model_dump.return_value = itinerary
 
@@ -452,8 +480,8 @@ class TestPlanningAgentEdgeCases:
         assert "failed" in result["error"].lower()
 
     @pytest.mark.asyncio
-    async def test_hydration_skips_unknown_ids(self):
-        """Stops referencing IDs not in candidate_places should not crash."""
+    async def test_unknown_candidate_ids_are_rejected(self):
+        """Reject itineraries that reference IDs outside the candidate pool."""
         itinerary = _make_valid_itinerary()
         # candidate_places has no matching IDs → hydration should skip gracefully
         state = _make_planning_state(candidate_places=[{"id": "other_123", "name": "Other", "category": "attractions", "lat": 30.0, "lon": 31.0}])
@@ -464,8 +492,9 @@ class TestPlanningAgentEdgeCases:
             result = await run_planning_agent(state)
 
         # Should not crash — stops just don't get enriched
-        assert result["draft_itinerary"] is not None
-        assert result["error"] is None
+        assert result["draft_itinerary"] is None
+        assert result["error"] is not None
+        assert "unknown candidate IDs" in result["error"]
 
     @pytest.mark.asyncio
     async def test_hydration_hotel_no_longer_enriched(self):
@@ -476,7 +505,14 @@ class TestPlanningAgentEdgeCases:
             photos=["http://example.com/hotel.jpg"],
         )
         itinerary = _make_valid_itinerary()
-        state = _make_planning_state(candidate_places=[full_hotel])
+        state = _make_planning_state(
+            candidate_places=[
+                _make_candidate(),
+                _make_candidate(id="place_002", name="Khan El Khalili", sub_category="market"),
+                _make_restaurant_candidate(),
+                full_hotel,
+            ]
+        )
         mock_llm = MagicMock()
         mock_llm.model_dump.return_value = itinerary
 

@@ -10,7 +10,7 @@ title TourMate AI — Use Case Diagram
 actor "Traveler" as Traveler
 actor "System Administrator" as Admin
 actor "Stripe" as Stripe
-actor "Amadeus" as Amadeus
+actor "Duffel" as Duffel
 
 ' ═══════ SYSTEM BOUNDARY ═══════
 
@@ -96,6 +96,6 @@ SelectHotel .left.> BookHotels : <<extends>>
 ' ═══════ EXTERNAL SYSTEMS ═══════
 
 Stripe <-- Pay
-Amadeus <-- BookFlights
+Duffel <-- BookFlights
 
 @enduml

@@ -116,7 +116,7 @@ class ConfirmAfterPaymentRequest(BaseModel):
 class CombinedBookInitiateRequest(BaseModel):
     """Initiate a combined flight + hotel payment.
 
-    Prices the flight via Amadeus, creates a pending hotel booking, and
+    Refreshes the flight offer via Duffel, creates a pending hotel booking, and
     generates a single Stripe PaymentIntent for the combined total.
 
     Supports three modes:

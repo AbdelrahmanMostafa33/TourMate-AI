@@ -82,7 +82,8 @@ class BookingProvider(str, PyEnum):
     direct     = "direct"
     booking_com = "booking_com"
     airbnb     = "airbnb"
-    amadeus    = "amadeus"
+    amadeus    = "amadeus"  # Legacy provider value for existing bookings.
+    duffel     = "duffel"
     other      = "other"
 
 

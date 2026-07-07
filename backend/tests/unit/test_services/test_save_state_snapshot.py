@@ -32,6 +32,9 @@ TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
 # Module-level listener: replaces PostgreSQL JSONB columns with generic JSON
 # when creating tables on SQLite. Registered once at import time and
 # idempotent (re-replacing JSON→JSON is a no-op), so accumulation is harmless.
+_original_jsonb_types = {}
+
+
 @event.listens_for(Base.metadata, "before_create")
 def _jsonb_to_json_for_sqlite(target, connection, **kw):
     if connection.engine.name == "sqlite":
@@ -40,7 +43,15 @@ def _jsonb_to_json_for_sqlite(target, connection, **kw):
         for table in target.tables.values():
             for col in table.columns:
                 if isinstance(col.type, JSONB):
+                    _original_jsonb_types[col] = col.type
                     col.type = sqlalchemy.JSON()
+
+
+@event.listens_for(Base.metadata, "after_create")
+def _restore_jsonb_types_after_sqlite_create(target, connection, **kw):
+    for column, original_type in _original_jsonb_types.items():
+        column.type = original_type
+    _original_jsonb_types.clear()
 
 
 @pytest.fixture
@@ -254,7 +265,7 @@ class TestSaveStateSnapshot:
 
         # First snapshot: FLIGHT_SELECTION phase
         state1 = ConversationState(user_id="test_user")
-        state1.transition_to(ConversationPhase.FLIGHT_SELECTION)
+        state1.phase = ConversationPhase.FLIGHT_SELECTION
         state1.slots.destination_city = "London"
         state1.slots.origin_city = "Dubai"
 
@@ -269,7 +280,7 @@ class TestSaveStateSnapshot:
 
         # Second snapshot: COMPLETED phase (simulate progress)
         state2 = ConversationState(user_id="test_user")
-        state2.transition_to(ConversationPhase.COMPLETED)
+        state2.phase = ConversationPhase.COMPLETED
         state2.slots.destination_city = "London"
         state2.slots.origin_city = "Dubai"
 
@@ -294,7 +305,7 @@ class TestSaveStateSnapshot:
 
         for phase in ConversationPhase:
             state = ConversationState(user_id="test_user")
-            state.transition_to(phase)
+            state.phase = phase
 
             result = await svc.save_state_snapshot(conv, state)
             assert result is True
@@ -315,6 +326,7 @@ class TestSaveStateSnapshot:
         svc = ChatService(db_session)
 
         state = ConversationState(user_id="test_user")
+        state.transition_to(ConversationPhase.PLAN_GENERATION)
         state.transition_to(ConversationPhase.ITINERARY_REVIEW)
         state.slots.destination_city = "Tokyo"
         state.slots.duration_days = 7

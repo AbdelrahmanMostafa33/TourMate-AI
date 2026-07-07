@@ -334,7 +334,7 @@ flowchart TB
 
 ## 📽️ Slide 10 — Flight Selection
 
-**Title:** Step 9 — Flight Selection (Amadeus)
+**Title:** Step 9 — Flight Selection (Duffel)
 
 **Visual:**
 
@@ -345,7 +345,7 @@ flowchart TB
     Q --> S["User provides origin city"]
     S --> D["Auto-detect: round-trip?<br/>Compute return date from trip duration"]
     D --> C["Detect cabin class?<br/><i>economy / business / first</i>"]
-    C --> A["🌐 Amadeus API Flight Search"]
+    C --> A["🌐 Duffel API Flight Search"]
     A --> R{"Results?"}
     
     R -->|"✅ Flights found"| P["Present options with pricing"]
@@ -368,7 +368,7 @@ flowchart TB
 - **Auto round-trip:** If trip is multi-day, automatically assumes round-trip
 - **Auto return date:** Departure date + trip duration = return date
 - **Cabin class detection:** "First class flights" → re-routes to search, not treated as picking flight #1
-- **Raw offer stored:** Full Amadeus offer saved for payment processing
+- **Raw offer stored:** Full Duffel offer saved for payment processing
 - **Skip option:** User can skip flights entirely
 
 ---

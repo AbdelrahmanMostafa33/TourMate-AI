@@ -14,7 +14,7 @@
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Async-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)](https://www.postgresql.org)
 [![Redis](https://img.shields.io/badge/Redis-Sessions-DC382D?style=for-the-badge&logo=redis&logoColor=white)](https://redis.io)
 [![Stripe](https://img.shields.io/badge/Stripe-Sandbox-008CDD?style=for-the-badge&logo=stripe&logoColor=white)](https://stripe.com)
-[![Amadeus](https://img.shields.io/badge/Amadeus-Flights-004990?style=for-the-badge)](https://developers.amadeus.com)
+[![Duffel](https://img.shields.io/badge/Duffel-Flights-2E7D32?style=for-the-badge)](https://duffel.com/)
 
 *TourMate AI generates personalized, multi-day travel itineraries through natural conversation — powered by a modular AI pipeline that understands your travel personality, with full booking and payment support.*
 
@@ -28,7 +28,7 @@
 
 TourMate AI is a smart travel planning application that combines **behavioral profiling**, **multi-agent AI orchestration**, **multimodal input** (text + images), **real-time chat**, and **Stripe-powered payments** to generate highly personalized travel itineraries with full booking capabilities.
 
-Instead of browsing generic travel guides, users simply **chat** with TourMate — describe their ideal trip in natural language, upload inspiring photos, and receive a complete day-by-day itinerary tailored to their unique travel personality. Once the itinerary is approved, users can search and book flights (via Amadeus), select hotels, and complete payments — all within the same conversation.
+Instead of browsing generic travel guides, users simply **chat** with TourMate — describe their ideal trip in natural language, upload inspiring photos, and receive a complete day-by-day itinerary tailored to their unique travel personality. Once the itinerary is approved, users can search and book flights (via Duffel), select hotels, and complete payments — all within the same conversation.
 
 ### What Makes TourMate Different?
 
@@ -38,7 +38,7 @@ Instead of browsing generic travel guides, users simply **chat** with TourMate �
 - 💬 **Real-Time Chat** — WebSocket-based streaming protocol with structured card rendering (itinerary, hotel options, flight options)
 - 🗺️ **Real-World Data** — PostgreSQL-backed place database with Bayesian popularity scores + OSRM routing
 - 🔄 **Delta-Based Editing** — Modify itineraries surgically (ADD/REMOVE/SWAP) without full regeneration
-- ✈️ **Flight Booking** — Real-time Amadeus flight search with Stripe payment integration
+- ✈️ **Flight Booking** — Real-time Duffel flight search with Stripe payment integration
 - 🏨 **Independent Hotel Selection** — DB-backed hotel search decoupled from the itinerary pipeline (like flights)
 - 💳 **Stripe Payments** — Sandbox payment processing with combined flight + hotel checkout
 - 🎭 **Conversation State Machine** — 9-phase flow: GREETING → SLOT_FILLING → PLAN_GENERATION → ITINERARY_REVIEW → FLIGHT_SELECTION → HOTEL_SELECTION → BOOKING → COMPLETED (+ IMAGE_REVIEW)
@@ -97,8 +97,8 @@ Instead of browsing generic travel guides, users simply **chat** with TourMate �
 - Edit Classifier Agent routes modification requests to correct workflow
 - Preference Reranker Agent handles vibe-change reinterpretations
 
-### ✈️ Flight Booking (Amadeus Integration)
-- Real-time flight search via Amadeus API
+### ✈️ Flight Booking (Duffel Integration)
+- Real-time flight search via Duffel API
 - City name → IATA code resolution (auto-resolve "Cairo" to "CAI")
 - Round-trip auto-computation from trip duration
 - Smart search: resolve city names + search in one call
@@ -182,7 +182,7 @@ See [Project Structure and Naming](docs/architecture/project-structure.md) for t
 │                                                                     │
 │  ┌──────────┬──────────┬──────────┬──────────┬──────────┬─────────┐ │
 │  │   Auth   │  Users   │  Trips   │  Places  │ Reviews  │ Flights │ │
-│  │ Firebase │ Profile  │ 10-Phase │ Explore  │  Saved   │Amadeus  │ │
+│  │ Firebase │ Profile  │ 10-Phase │ Explore  │  Saved   │Duffel  │ │
 │  │   OAuth  │  CRUD    │ Lifecycle│ Semantic │  Places  │ +Stripe │ │
 │  └──────────┴──────────┴──────────┴──────────┴──────────┴─────────┘ │
 │  ┌──────────┬──────────┬──────────┬──────────┬──────────┬─────────┐ │
@@ -217,7 +217,7 @@ See [Project Structure and Naming](docs/architecture/project-structure.md) for t
 │  │                            │                                  │   │
 │  │  ┌─────────────────────────▼───────────────────────────────┐  │   │
 │  │  │  Post-Approval (outside graph):                         │  │   │
-│  │  │  Approve → FLIGHT_SELECTION (Amadeus) →                │  │   │
+│  │  │  Approve → FLIGHT_SELECTION (Duffel) →                │  │   │
 │  │  │  HOTEL_SELECTION (DB) → BOOKING (Stripe) → COMPLETED   │  │   │
 │  │  └─────────────────────────────────────────────────────────┘  │   │
 │  └────────────────────────────────────────────────────────────────┘   │
@@ -227,7 +227,7 @@ See [Project Structure and Naming](docs/architecture/project-structure.md) for t
 │  │  Async SQLAlc.│  │  Sessions    │  │   · Gemini 2.5 Flash     │ │
 │  │  · Users      │  │  Caches      │  │   · Groq Llama 3.3 70B  │ │
 │  │  · Trips      │  │  Place Pool  │  │   · OSRM Routing Engine  │ │
-│  │  · Places     │  │             │  │   · Amadeus Flights      │ │
+│  │  · Places     │  │             │  │   · Duffel Flights      │ │
 │  │  · Reviews    │  │             │  │   · Stripe Sandbox       │ │
 │  │  · Bookings   │  │             │  │   · Firebase Auth         │ │
 │  │  · Images     │  │             │  │                          │ │
@@ -242,7 +242,7 @@ See [Project Structure and Naming](docs/architecture/project-structure.md) for t
 |----------|-------|------|----------|
 | **Google Gemini** | Gemini 2.5 Flash | Planning + Vision | Itinerary generation, image understanding, modifications |
 | **Groq** | Llama 3.3 70B Versatile | Router + Review QA | Unified routing, itinerary review Q&A, semantic matching |
-| **Groq** | Llama 3.1 8B Instant | Fast Classification | Preference extraction, validation | 
+| **Groq** | Llama 3.1 8B Instant | Fast Classification | Preference extraction, validation |
 
 Both providers support **multi-key rotation** with automatic rate-limit fallback via `key_manager.py`. When a key hits a 429 rate limit, the system automatically switches to the next available key.
 
@@ -262,7 +262,7 @@ ITINERARY_REVIEW
     │ User can approve, modify, or ask questions
     ▼
 FLIGHT_SELECTION
-    │ Search flights via Amadeus, select or skip
+    │ Search flights via Duffel, select or skip
     ▼
 HOTEL_SELECTION
     │ DB-backed hotel search, user picks
@@ -290,7 +290,7 @@ Optional: IMAGE_REVIEW phase inserted when user uploads a photo
 - **Groq API Key** — [Get one here](https://console.groq.com)
 - **Firebase Project** — [Create one here](https://console.firebase.google.com)
 - **Stripe Account** (sandbox) — [Create one here](https://stripe.com)
-- **Amadeus API Key** — [Get one here](https://developers.amadeus.com)
+- **Duffel test token** — [Create one in your Duffel dashboard](https://duffel.com/)
 
 ### Backend Setup
 
@@ -333,8 +333,7 @@ FIREBASE_CREDENTIALS=firebase-credentials.json
 STRIPE_SECRET_KEY=sk_test_...
 STRIPE_PUBLISHABLE_KEY=pk_test_...
 STRIPE_WEBHOOK_SECRET=whsec_...
-AMADEUS_CLIENT_ID=your-amadeus-id
-AMADEUS_CLIENT_SECRET=your-amadeus-secret
+DUFFEL_ACCESS_TOKEN=your-duffel-test-token
 BACKEND_BASE_URL=http://localhost:8000
 
 # === Optional (LangSmith tracing) ===
@@ -460,14 +459,14 @@ TourMate-AI/
 │   │   │   ├── saved_places.py           # Bookmark places
 │   │   │   ├── images.py                 # Image management
 │   │   │   ├── bookings.py               # Booking creation + payment flow
-│   │   │   ├── flights.py                # Amadeus flight search + booking
+│   │   │   ├── flights.py                # Duffel flight search + booking
 │   │   │   ├── itinerary.py              # Itinerary retrieval
 │   │   │   ├── feedback.py               # User feedback CRUD
 │   │   │   ├── webhooks.py               # Stripe webhook processing
 │   │   │   └── health.py                 # Health check
 │   │   ├── core/                         # Config, database, security
 │   │   ├── external/                     # External API clients
-│   │   │   ├── amadeus_client.py             # Amadeus flight provider wrapper
+│   │   │   ├── duffel_client.py             # Duffel flight provider client
 │   │   │   ├── llm_client.py                 # Compatibility LLM client wrapper
 │   │   │   └── osrm_client.py                # OSRM routing/distance matrix
 │   │   ├── models/                       # SQLAlchemy ORM models (users, profiles, trips,
@@ -477,7 +476,7 @@ TourMate-AI/
 │   │   ├── services/                     # Business logic layer
 │   │   │   ├── booking_service.py              # Booking + Stripe payment flow
 │   │   │   ├── chat_service.py                 # Chat/conversation DB operations
-│   │   │   ├── flight_service.py               # Amadeus flight search + booking
+│   │   │   ├── flight_service.py               # Duffel flight search + booking
 │   │   │   ├── image_service.py                # Image CRUD + feature persistence
 │   │   │   ├── itinerary_service.py            # Itinerary stop creation
 │   │   │   ├── place_search_service.py         # Place search & exploration
@@ -495,7 +494,12 @@ TourMate-AI/
 │   │   ├── integration/                  # Integration tests (20+)
 │   │   └── e2e/                          # End-to-end tests
 │   │
-│   ├── scripts/                          # Development, database, and maintenance tools│   └── docs/                             # Architecture slides (mermaid diagrams)│├── data/                                 # 🌍 Curated place data (Cairo, Alexandria, etc.)├── docs/                                 # 📐 Architecture diagrams & setup guides└── mobile/                               # 🎨 Flutter App
+│   ├── scripts/                          # Development, database, and maintenance tools
+│   └── docs/                             # Architecture slides (mermaid diagrams)
+│
+├── data/                                 # 🌍 Curated place data (Cairo, Alexandria, etc.)
+├── docs/                                 # 📐 Architecture diagrams & setup guides
+└── mobile/                               # 🎨 Flutter App
     └── lib/
         ├── app/                          # App config + routing + theme
         ├── core/                         # Network, errors, layout, design tokens
@@ -561,7 +565,7 @@ The chat WebSocket uses a structured event protocol:
 - **Redis** — Conversation session management + candidate pool caching
 - **Firebase Admin SDK** — Authentication via JWT verification
 - **Stripe SDK** — Sandbox payment processing with webhook support
-- **Amadeus SDK** — Real-time flight search and booking
+- **Duffel API client** — Real-time flight search and booking
 
 ### AI Engine
 - **LangGraph** — Multi-agent orchestration framework (6-node pipeline + retry loop)
@@ -605,7 +609,7 @@ pytest tests/unit/ -v
 pytest tests/integration/ -v
 
 # Run specific file
-pytest tests/unit/test_ai_engine/test_amadeus_client.py -v
+pytest tests/unit/test_ai_engine/test_duffel_client.py -v
 pytest tests/unit/test_ai_engine/test_llm_client.py -v
 
 # Stop on first failure
@@ -614,7 +618,7 @@ pytest -v -x
 
 ### Test Coverage Areas
 - **AI Engine Unit Tests** (20+): Planning agent, candidate scorer, route optimizer, itinerary validator, message interpreter, hotel agent, flight selection, edit classifier, preference reranker, embedding, pool management, session management, vision, operations, explainability, metrics
-- **Service Layer Tests**: Auth, profile, Amadeus client, booking webhooks, state snapshot, Redis sync
+- **Service Layer Tests**: Auth, profile, Duffel client, booking webhooks, state snapshot, Redis sync
 - **API Route Tests**: Trips, users
 - **Integration Tests** (20+): Full pipeline, itinerary creation, hotel flow, flight routes, feedback, reviews, places, semantic search, traveler persona, trip profile, candidate pool
 - **Mobile Tests**: Chat WebSocket, message assembler, itinerary data, booking payment cubit, trip deletion flow

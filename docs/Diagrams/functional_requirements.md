@@ -39,7 +39,7 @@
 
 ## 6. Flight & Hotel Booking
 
-1. The system shall enable users to search for real-time flight availability and pricing through the Amadeus service, with city names automatically resolved to airport codes.
+1. The system shall enable users to search for real-time flight availability and pricing through the Duffel service, with city names automatically resolved to airport codes.
 2. Users shall be able to book flights and hotels through the chat conversation, with explicit confirmation required before any booking is finalized.
 3. Hotel bookings shall be simulated — the system generates realistic confirmation numbers and provider details without connecting to a live hotel booking API.
 4. Users shall have full control to cancel bookings before payment is completed.
@@ -49,7 +49,7 @@
 1. All payments shall run in a secure test environment with no real financial transactions taking place, supporting both individual and batch payments.
 2. Users shall be able to pay for a single booking, pay all pending bookings together, or pay for flights and hotels in a single combined checkout.
 3. If the payment service is unavailable, the system shall fall back to a fully simulated payment with no external service calls.
-4. If a payment succeeds but the booking confirmation fails (e.g., an Amadeus error), the affected bookings shall be refunded and the user guided through resolution.
+4. If a payment succeeds but the booking confirmation fails (e.g., an Duffel error), the affected bookings shall be refunded and the user guided through resolution.
 
 ## 8. Reviews & Personal Bookmarks
 
@@ -71,7 +71,7 @@
    - **slot_filling** — System collects required trip details (destination, duration, interests)
    - **plan_generation** — LangGraph pipeline runs to produce a personalized itinerary
    - **itinerary_review** — Itinerary is displayed; user can approve, request changes, or ask questions
-   - **flight_selection** — After itinerary approval, system searches for flights (Amadeus) and user selects or skips
+   - **flight_selection** — After itinerary approval, system searches for flights (Duffel) and user selects or skips
    - **hotel_selection** — Hotel Agent picks matching accommodations; user browses and selects
    - **booking** — User chooses to pay now or finalize later; bookings are created
    - **completed** — Trip is finalized; conversation is terminal (read-only Q&A about the trip)

@@ -130,9 +130,10 @@ async def test_handle_plan_trip_no_itinerary_returns_clarification(monkeypatch):
 
     monkeypatch.setattr(orch.trip_graph, "ainvoke", _mock_graph_invoke)
 
-    from ai_engine.conversation.conversation_state import ConversationState
+    from ai_engine.conversation.conversation_state import ConversationPhase, ConversationState
 
     state = ConversationState()
+    state.phase = ConversationPhase.PLAN_GENERATION
     state.slots.destination_city = "Cairo"
     state.slots.duration_days = 2
     state.slots.interests = ["culture"]
@@ -187,9 +188,10 @@ async def test_handle_plan_trip_with_itinerary_returns_itinerary(monkeypatch):
 
     monkeypatch.setattr(orch.trip_graph, "ainvoke", _mock_graph_invoke)
 
-    from ai_engine.conversation.conversation_state import ConversationState
+    from ai_engine.conversation.conversation_state import ConversationPhase, ConversationState
 
     state = ConversationState()
+    state.phase = ConversationPhase.PLAN_GENERATION
     state.slots.destination_city = "Cairo"
     state.slots.duration_days = 2
     state.slots.interests = ["culture"]

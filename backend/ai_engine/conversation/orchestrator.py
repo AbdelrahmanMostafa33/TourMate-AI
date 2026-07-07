@@ -7,152 +7,63 @@ full conversation history and current state.
 """
 
 import asyncio
-import contextlib
-import copy
 import logging
-import re
 from collections import OrderedDict
-from datetime import datetime, timezone, timedelta
-from typing import Any, Optional, Iterator
+from typing import Any, Optional
 
-from ai_engine.constants import PLAN_GENERATION_TIMEOUT_MINUTES
-
-# Core routing LLM that decides what the user wants (plan, clarify, chat, etc.)
-from ai_engine.conversation.message_interpreter import interpret_message
-
-# Conversation state machine + slot tracking (memory of user preferences)
-from ai_engine.conversation.conversation_state import (
-    ConversationPhase,
-    ConversationState,
-)
-
-
-# Redis session manager (load/save conversation state per user/session)
-from ai_engine.conversation.redis_memory import get_session_manager
-
-# LangGraph-based itinerary generation pipeline
-from ai_engine.graph.graph_builder import trip_graph
-
-# Itinerary Modifier Agent — surgically edits existing itineraries
-from ai_engine.agents.itinerary_modifier_agent import run_itinerary_modifier
-
-# Edit Classifier — routes modification requests to the correct workflow
-from ai_engine.agents.edit_classifier_agent import (
-    classify_edit,
-    is_preference_edit,
-    is_regenerate_edit,
-    is_surgical_edit,
-)
-
-# Preference Reranker Agent — interprets vibe changes and re-ranks candidates
-from ai_engine.agents.preference_reranker_agent import (
-    interpret_preference_adjustment,
-)
-
-# Pool management — coverage metrics and DB refresh decisions
-from ai_engine.services.pool_manager import (
-    merge_pool_enrichment,
-    needs_database_query,
-)
-from ai_engine.tools.slot_normalizer import map_accommodation_to_type
-from ai_engine.tools.places_tool import get_places_for_city
-
-# Direct agent imports for re-ranking (skip retrieval, go straight to rank→plan→optimize→hotel→validate)
-from ai_engine.services.candidate_scorer import score_candidates
-from ai_engine.agents.planning_agent import run_planning_agent
-from ai_engine.agents.hotel_selection_agent import (
-    search_hotels_for_trip as hs_search_hotels,
-    format_hotel_options as hs_format_options,
-    extract_hotel_selection as hs_extract_selection,
-)
-from ai_engine.services.route_optimizer import optimize_route, optimize_itinerary_days
-from ai_engine.services.itinerary_validator import validate_itinerary
-
-# Image analysis pipeline for travel-related images
-from ai_engine.vision.image_analyzer import analyze_travel_image
-
-# Fusion logic: merges image signals into user travel profile
-from ai_engine.vision.multimodal_fusion import fuse_image_with_profile
-
-# Typed vision features model
+from ai_engine.conversation.conversation_dispatcher import _process_message_inner
+from ai_engine.conversation.conversation_state import ConversationPhase, ConversationState
 from ai_engine.schemas.vision_schema import VisionFeatures
-
-# Profile loaders (real backend vs fallback mock profile)
-from ai_engine.tools.profile_tool import load_trip_profile, load_mock_profile
-
-# LangSmith tracing
+from ai_engine.vision.image_analyzer import analyze_travel_image
 from ai_engine.observability import traced, update_trace_metadata
 
-# Agent metrics (latency / error tracking per pipeline step)
-from ai_engine.evaluation.agent_metrics import agent_metrics
-
-# Token tracker (reset at the start of each pipeline run)
-from ai_engine.llm import token_tracker
-
-# Explainability (human-readable explanations of pipeline decisions)
-from ai_engine.evaluation.explainability import format_full_explanation
-
-# Flight Selection Agent — conversational flight search
-from ai_engine.agents.flight_selection_agent import (
-    FlightLocationNotFound,
-    FlightSearchUnavailable,
-    search_flights_for_trip,
-    format_flight_options,
-    extract_flight_selection,
+# Domain flows live in focused modules. These aliases preserve the existing
+# orchestration API for current callers and integration overrides.
+from ai_engine.conversation.flows.flight_flow import (
+    _extract_date_range,
+    _handle_search_flights,
+    _handle_select_flight,
+    _parse_date_to_iso,
+)
+from ai_engine.conversation.flows.hotel_flow import (
+    _handle_select_hotel,
+    _run_hotel_selection_and_present,
+)
+from ai_engine.conversation.flows.itinerary_edit_flow import (
+    _handle_modify_itinerary,
+    _modifier_blocked_response,
+)
+from ai_engine.conversation.flows.itinerary_planning_flow import (
+    _handle_plan_trip,
+    trip_graph,  # Compatibility alias for existing orchestration overrides.
+)
+from ai_engine.conversation.flows.dependencies import (
+    WorkflowDependencies,
+    default_workflow_dependencies,
 )
 
-# ── Shared Wrapper ────────────────────────────────────────────────────────────
-
 from ai_engine.conversation.orchestrator_response_helpers import (
-    _apply_adjustments_to_slots,
-    _available_pool,
     _build_booking_data,
     _build_image_review_message,
     _build_image_review_retry_message,
     _build_preference_summary,
-    _build_profile_from_slots,
     _card_backed_itinerary_response,
     _display_message_for_response,
-    _extract_warning_note,
     _fuse_pending_image_features,
-    _image_features_have_signal,
-    _itinerary_summary,
-    _looks_like_detailed_itinerary_text,
     _stream_text,
 )
 from ai_engine.conversation.orchestrator_rules import (
-    _apply_accommodation_change,
     _apply_flight_change_updates,
-    _build_conversation_context,
     _flight_change_acknowledgment,
-    _format_hotel_options,
     _format_itinerary,
     _is_accommodation_type_change,
-    _is_cabin_class_request,
     _is_flight_change_request,
-    _is_star_class_request,
-    _might_need_preference_update,
 )
 
 logger = logging.getLogger(__name__)
 
 _MAX_USER_LOCKS = 512
 _user_locks: OrderedDict[str, asyncio.Lock] = OrderedDict()
-
-
-@contextlib.contextmanager
-def _track_pipeline_metrics() -> Iterator[None]:
-    """Reset agent_metrics + token_tracker on entry, print the summary on exit.
-
-    Wraps every pipeline entry point so metrics are always properly
-    initialized and logged, even if the pipeline raises an exception.
-    """
-    agent_metrics.reset()
-    token_tracker.reset()  # isolate per-run token data
-    try:
-        yield
-    finally:
-        agent_metrics.print_summary()
 
 
 def _log_itinerary_presence(
@@ -212,8 +123,10 @@ async def _process_message(
     effective_message: str,
     image_features: Optional[VisionFeatures],
     token: Optional[str],
+    dependencies: WorkflowDependencies | None = None,
 ) -> dict:
     """Core routing logic shared by handle_chat and handle_chat_stream."""
+    dependencies = dependencies or default_workflow_dependencies()
     # Attach conversation history to LangSmith trace for visibility
     try:
         if state and hasattr(state, 'history') and state.history:
@@ -229,7 +142,9 @@ async def _process_message(
     except Exception:
         pass
     try:
-        response = await _process_message_inner(user_id, state, effective_message, image_features, token)
+        response = await _process_message_inner(
+            user_id, state, effective_message, image_features, token, dependencies
+        )
         _log_itinerary_presence(
             response,
             phase=state.phase.value if state else "?",
@@ -253,689 +168,105 @@ async def _process_message(
         )
         return error_response
 
-async def _process_message_inner(
-    user_id: str,
-    state: ConversationState,
-    effective_message: str,
-    image_features: Optional[VisionFeatures],
-    token: Optional[str],
-) -> dict:
-    """Inner routing logic — wrapped by _process_message for error safety."""
 
-    # ── CASE 1: System is currently generating itinerary ──────────────────
-    if state.phase == ConversationPhase.PLAN_GENERATION:
-        if state.plan_started_at:
-            started = datetime.fromisoformat(state.plan_started_at)
-            elapsed = datetime.now(timezone.utc) - started
-            if elapsed > timedelta(minutes=PLAN_GENERATION_TIMEOUT_MINUTES):
-                state.transition_to(ConversationPhase.SLOT_FILLING)
-                state.plan_started_at = None
-                response = {
-                    "response_type": "clarification",
-                    "message": "I ran into an issue generating your itinerary. Let's start fresh — what kind of trip are you thinking of?",
-                    "itinerary": None,
-                    "image_features": None,
-                }
-                state.add_user_message(effective_message)
-                state.add_assistant_message(response["message"])
-                return response
-
-        response = {
-            "response_type": "chat",
-            "message": "I'm working on your personalized itinerary! It'll be ready shortly.",
-            "itinerary": None,
-            "image_features": None,
-        }
-        state.add_user_message(effective_message)
-        if response.get("message"):
-            state.add_assistant_message(response["message"])
-        return response
+def _normalize_chat_text(value: str) -> str:
+    """Keep assistant prose readable without rewriting structured data."""
+    return value.replace(" — ", ", ").replace("—", ", ")
 
 
-    # ── CASE 2: IMAGE_REVIEW phase — user responding to image analysis ──
-    if state.phase == ConversationPhase.IMAGE_REVIEW:
-        # User uploaded another image — replace pending and show new review
-        if image_features and image_features.confidence != "low":
-            state.pending_image_features = image_features.model_dump()
-            message = _build_image_review_message(image_features)
-            response = {
-                "response_type": "clarification",
-                "message": message,
-                "itinerary": None,
-                "image_features": image_features,
-            }
-            state.add_user_message(effective_message, metadata={"action": "image_review"})
-            state.add_assistant_message(response["message"])
-            return response
-
-        msg_lower = effective_message.lower().strip()
-
-        # ── Check for confirmation ────────────────────────────────────────
-        confirmation_keywords = (
-            "yes", "yeah", "yep", "sure", "ok", "okay",
-            "plan it", "plan", "go ahead", "let's do it", "let's go",
-            "sounds good", "looks good", "that sounds good", "that looks good",
-            "proceed", "continue", "correct", "right", "agree", "i agree",
-            "make it", "do it", "perfect", "absolutely", "definitely",
-        )
-        rejection_keywords = (
-            "no", "nope", "nah", "never mind", "forget it", "forget",
-            "no thanks", "no thank you", "not really", "not interested",
-            "start over", "reset", "cancel", "skip",
-        )
-
-        is_confirmed = any(
-            msg_lower == kw or msg_lower.startswith(kw + " ") or msg_lower.startswith(kw + ",")
-            or msg_lower.startswith(kw + ".") or msg_lower == kw + "!"
-            for kw in confirmation_keywords
-        )
-        is_rejected = any(
-            msg_lower == kw or msg_lower.startswith(kw + " ") or msg_lower.startswith(kw + ",")
-            or msg_lower.startswith(kw + ".") or msg_lower == kw + "!"
-            for kw in rejection_keywords
-        )
-
-        if is_confirmed:
-            # User confirmed — fuse pending features into slots
-            pending = state.pending_image_features
-            if pending:
-                _fuse_pending_image_features(state, pending)
-                logger.info(
-                    "[ConversationAgent] User confirmed image preferences — fused into slots"
-                )
-            state.pending_image_features = None
-
-            # ── Check what slots are already filled ──────────────────────
-            city = state.slots.destination_city
-            duration = state.slots.duration_days
-            state.slots.fill_defaults()
-
-            if state.slots.is_complete():
-                # All slots are filled — proceed directly to plan generation
-                state.transition_to(ConversationPhase.PLAN_GENERATION)
-                state.plan_started_at = datetime.now(timezone.utc).isoformat()
-                response = await _handle_plan_trip(
-                    user_id, effective_message, {}, image_features, token, state
-                )
-                state.add_user_message(effective_message, metadata={"action": "confirm_image"})
-                # Enrich with preference data for the pre-itinerary message
-                if response and response.get("itinerary") and isinstance(response.get("itinerary"), dict):
-                    _prefs = _build_preference_summary(state.slots)
-                    if _prefs:
-                        response["preference_summary"] = _prefs
-
-                if response and response.get("message"):
-                    state.add_assistant_message(response["message"])
-                return response
-
-            state.transition_to(ConversationPhase.SLOT_FILLING)
-
-            if not city:
-                message = (
-                    "Great! I've noted your preferences from the photo. "
-                    "Now, where would you like to go? I can plan a trip to cities like "
-                    "Cairo, Luxor, Aswan, or anywhere else you're interested in."
-                )
-            elif not duration:
-                message = (
-                    "Great! I've noted your preferences from the photo, and "
-                    "I see you're interested in visiting " + str(city) + ". "
-                    "How many days would you like for your trip?"
-                )
-            else:
-                missing = state.slots.missing_required()
-                msg_parts = ["Great! I've noted your preferences from the photo."]
-                msg_parts.append(" Let's plan your trip to " + str(city))
-                if duration:
-                    day_word = "day" + ("s" if duration != 1 else "")
-                    msg_parts.append(" for " + str(duration) + " " + day_word)
-                msg_parts.append("!")
-                msg_parts.append(" Just a few more details: " + ", ".join(missing) + ".")
-                message = "".join(msg_parts)
-            response = {
-                "response_type": "clarification",
-                "message": message,
-                "itinerary": None,
-                "image_features": None,
-            }
-            state.add_user_message(effective_message, metadata={"action": "confirm_image"})
-            state.add_assistant_message(response["message"])
-            return response
-
-        elif is_rejected:
-            # User declined — discard image features and start fresh
-            state.pending_image_features = None
-            state.transition_to(ConversationPhase.SLOT_FILLING)
-            logger.info(
-                "[ConversationAgent] User declined image preferences — starting fresh"
-            )
-
-            message = (
-                "No problem! Let's start fresh. "
-                "Where would you like to go? I can plan a trip to cities like "
-                "Cairo, Luxor, Aswan, or anywhere else you're interested in."
-            )
-            response = {
-                "response_type": "clarification",
-                "message": message,
-                "itinerary": None,
-                "image_features": None,
-            }
-            state.add_user_message(effective_message, metadata={"action": "reject_image"})
-            state.add_assistant_message(response["message"])
-            return response
-
-        # ── Unclear response — ask again ──────────────────────────────────
-        pending = state.pending_image_features
-        if pending:
-            message = _build_image_review_retry_message(pending)
-        else:
-            message = (
-                "I'm not sure what you meant. Would you like me to plan a trip "
-                "based on your photo? Just say 'yes' or 'no thanks'."
-            )
-        response = {
-            "response_type": "clarification",
-            "message": message,
-            "itinerary": None,
-            "image_features": None,
-        }
-        state.add_user_message(effective_message, metadata={"action": "image_review"})
-        state.add_assistant_message(response["message"])
-        return response
-
-    # ── Fresh image upload in early phase → show review (intercept before interpreter) ──
-    if (image_features and image_features.confidence != "low"
-        and state.phase in (ConversationPhase.GREETING, ConversationPhase.SLOT_FILLING)):
-        state.pending_image_features = image_features.model_dump()
-        state.transition_to(ConversationPhase.IMAGE_REVIEW)
-        message = _build_image_review_message(image_features)
-        response = {
-            "response_type": "clarification",
-            "message": message,
-            "itinerary": None,
-            "image_features": image_features,
-        }
-        state.add_user_message(effective_message, metadata={"action": "image_uploaded"})
-        state.add_assistant_message(response["message"])
-        return response
+def _normalize_response_text(response: dict) -> dict:
+    """Normalize only the user-facing message, preserving payload fields."""
+    normalized = dict(response)
+    message = normalized.get("message")
+    if isinstance(message, str):
+        normalized["message"] = _normalize_chat_text(message)
+    return normalized
 
 
-    # ── STEP 1: Call message interpreter ──────────────────────────────────
-    router_result = await interpret_message(state, effective_message)
-    logger.info(
-        "[DEBUG_HOTEL_CARD] Before merge: accom_prefs=%s LLM_extracted=%s",
-        state.slots.accommodation_preferences,
-        router_result.extracted.get("accommodation_preferences"),
-    )
-    state.slots.merge(router_result.extracted)
-    logger.info(
-        "[DEBUG_HOTEL_CARD] After merge: accom_prefs=%s",
-        state.slots.accommodation_preferences,
-    )
-    state.add_user_message(effective_message, metadata={"action": router_result.action})
-
-    # ── Guard: clear hallucinated interests ────────────────────────────────
-    # The LLM sometimes manufactures default interests (e.g. ["history",
-    # "sightseeing"]) when the user only provides a destination + duration.
-    # If the user's message doesn't mention any of the extracted interests,
-    # the interests are likely hallucinated — clear them back to None so
-    # the downstream safety check (which guards against None) catches it.
-    # Only check current-turn extraction (router_result.extracted), NOT
-    # state.slots.interests which includes interests from prior turns.
-    # CRITICAL: Only run this guard during GREETING/SLOT_FILLING where interests
-    # haven't been confirmed yet. Once past those phases, interests have been
-    # used to generate the itinerary and must NOT be cleared.
-    if state.phase in (ConversationPhase.GREETING, ConversationPhase.SLOT_FILLING):
-        extracted_interests = router_result.extracted.get("interests")
-        if extracted_interests and effective_message:
-            msg_lower = effective_message.lower()
-            user_mentioned = any(
-                interest.lower() in msg_lower
-                for interest in extracted_interests
-            )
-            if not user_mentioned:
-                logger.info(
-                    "[ConversationAgent] Cleared hallucinated interests=%s "
-                    "from message: %.60s",
-                    extracted_interests, effective_message,
-                )
-                state.slots.interests = None
-
-    # ── STEP 2: Fuse image features into slots if available ───────────────
-    image_acknowledgment = None
-    if image_features and image_features.confidence != "low":
-        img_interests = image_features.interests
-        if img_interests:
-            existing_interests = state.slots.interests or []
-            existing_lower = {i.lower() for i in existing_interests}
-            for interest in img_interests:
-                if interest.lower() not in existing_lower:
-                    existing_interests.append(interest)
-                    existing_lower.add(interest.lower())
-            state.slots.interests = existing_interests
-            logger.info(
-                "[ConversationAgent] Fused image interests into slots: %s",
-                img_interests,
-            )
-            image_acknowledgment = f"I noticed your interest in {', '.join(img_interests[:3])} from your photo!"
-
-    action = router_result.action
-
-    logger.info(
-        "[DIAG][action_routing] user=%s phase=%s action=%s dest=%s turn=%d message=%.80s",
-        user_id, state.phase.value, action,
-        state.slots.destination_city, state.turn_count,
-        effective_message,
-    )
-
-    # ── HANDLE COMPLETED STATE — terminal (one conversation = one trip) ──
-    if state.phase == ConversationPhase.COMPLETED:
-        if action == "answer_question":
-            # Allow answering general questions about the finalized trip
-            message = router_result.response
-            if image_acknowledgment:
-                message = f"{image_acknowledgment} {message}"
-            response = {
-                "response_type": "chat",
-                "message": message,
-                "itinerary": state.itinerary,
-                "image_features": image_features,
-            }
-            if response.get("message"):
-                state.add_assistant_message(response["message"])
-            return response
-
-        # Block all other actions — one conversation, one trip only
-        logger.info("[ConversationAgent] Blocked action '%s' in COMPLETED phase (terminal)", action)
-        response = {
-            "response_type": "chat",
-            "message": "Your trip has been finalized! I can answer questions about your trip, but I cannot make changes or start a new trip in this conversation.",
-            "itinerary": state.itinerary,
-            "image_features": image_features,
-        }
-        if response.get("message"):
-            state.add_assistant_message(response["message"])
-        return response
-
-    # ── SAFETY OVERRIDE ────────────────────────────────────────────────────
-    # Flight change requests can arrive after flight selection has moved on.
-    # The interpreter may route these as hotel picks, itinerary edits, or booking
-    # choices depending on the current phase. Detect the cheap intent here and
-    # send the user back through the existing flight search path.
-    flight_change = None
-    if state.phase in (
-        ConversationPhase.FLIGHT_SELECTION,
-        ConversationPhase.HOTEL_SELECTION,
-        ConversationPhase.BOOKING,
-    ):
-        flight_change = _is_flight_change_request(
-            effective_message,
-            router_result.extracted,
-        )
-
-    if flight_change:
-        logger.info(
-            "[FlightChangeRequest] Intercepted during phase=%s updates=%s",
-            state.phase.value, flight_change,
-        )
-        state.transition_to(ConversationPhase.FLIGHT_SELECTION)
-        state.slots.selected_flight_offer = None
-        _apply_flight_change_updates(state, flight_change)
-
-        response = await _handle_search_flights(
-            state, effective_message, router_result, image_features,
-        )
-        acknowledgement = _flight_change_acknowledgment(flight_change)
-        if response.get("message"):
-            response["message"] = f"{acknowledgement}\n\n{response['message']}"
-        if response.get("message"):
-            state.add_assistant_message(response["message"])
-        return response
-
-    if action == "ask_clarification" and state.slots.is_complete():
-        action = "plan_trip"
-
-    # ── BOOKING phase: route "1" / "2" / pay / do it later → approve ────
-    if state.phase == ConversationPhase.BOOKING and action != "approve_itinerary":
-        msg_lower = effective_message.lower()
-        booking_keywords = ["1", "2", "pay", "do it later", "skip", "later",
-                          "not now", "book later", "pay later"]
-        if any(kw in msg_lower for kw in booking_keywords):
-            logger.info(
-                "[ConversationAgent] Booking phase override: '%s' → approve_itinerary",
-                effective_message[:60],
-            )
-            action = "approve_itinerary"
-
-    # Safety net: if LLM misroutes approve/confirm during review phases,
-    # force the correct action so the user isn't asked about interests.
-    if state.phase in (ConversationPhase.ITINERARY_REVIEW, ConversationPhase.FLIGHT_SELECTION, ConversationPhase.HOTEL_SELECTION) and action not in ("approve_itinerary", "modify_itinerary"):
-        msg_lower = effective_message.lower().strip()
-        approve_keywords = ["approve", "confirm", "looks good", "they all look good",
-                           "looks great", "i approve", "i confirm", "looks perfect",
-                           "all good"]
-        if any(msg_lower == kw or msg_lower.startswith(kw + " ") or msg_lower.startswith(kw + ".")
-               or msg_lower == kw + "!" or msg_lower.startswith(kw + ",")
-               for kw in approve_keywords):
-            logger.info(
-                "[ConversationAgent] Itinerary review override: '%s' => approve_itinerary "
-                "(was %s, phase=%s)",
-                effective_message[:60], action, state.phase.value,
-            )
-            action = "approve_itinerary"
-
-    if action in ("ask_clarification", "plan_trip") and not state.slots.is_complete():
-        missing = state.slots.missing_required()
-        if missing:
-            state.last_question_field = missing[0]
-    elif not (
-        state.phase == ConversationPhase.FLIGHT_SELECTION
-        and action == "search_flights"
-    ):
-        state.last_question_field = None
-
-    response = None
-
-    # ── ACTION: PLAN TRIP ──────────────────────────────────────────────────
-    if action == "plan_trip":
-        if state.phase == ConversationPhase.GREETING:
-            state.transition_to(ConversationPhase.SLOT_FILLING)
-
-        # ── Safety check: ask for interests before planning ─────────────
-        # The LLM sometimes chooses "plan_trip" even when interests are
-        # still None (not provided).  Before filling defaults and proceeding
-        # to plan generation, check if interests are genuinely missing.
-        if state.slots.interests is None:
-            logger.info(
-                "[ConversationAgent] Interests missing despite plan_trip action — "
-                "redirecting to ask_clarification"
-            )
-            state.transition_to(ConversationPhase.SLOT_FILLING)
-            state.last_question_field = "interests"
-            city = state.slots.destination_city or "your destination"
-            duration = f"{state.slots.duration_days}-day " if state.slots.duration_days else ""
-            message = (
-                f"A {duration}trip to {city} sounds fun. What do you enjoy when you travel? "
-                "Maybe history, food, or art. Or say 'surprise me' and I'll pick a mix for you."
-            )
-            if image_acknowledgment:
-                message = f"{image_acknowledgment} {message}"
-            response = {
-                "response_type": "clarification",
-                "message": message,
-                "itinerary": None,
-                "image_features": image_features,
-            }
-            if response.get("message"):
-                state.add_assistant_message(response["message"])
-            return response
-
-        state.slots.fill_defaults()
-
-        if state.slots.is_complete():
-            state.transition_to(ConversationPhase.PLAN_GENERATION)
-            state.plan_started_at = datetime.now(timezone.utc).isoformat()
-            response = await _handle_plan_trip(
-                user_id, effective_message, router_result.extracted, image_features, token, state
-            )
-        else:
-            if state.phase != ConversationPhase.SLOT_FILLING:
-                state.transition_to(ConversationPhase.SLOT_FILLING)
-            message = router_result.response
-            if image_acknowledgment:
-                message = f"{image_acknowledgment} {message}"
-            response = {
-                "response_type": "clarification",
-                "message": message,
-                "itinerary": None,
-                "image_features": image_features,
-            }
-
-    # ── ACTION: ASK CLARIFICATION ──────────────────────────────────────────
-    elif action == "ask_clarification":
-        if state.phase == ConversationPhase.GREETING:
-            state.transition_to(ConversationPhase.SLOT_FILLING)
-        if (
-            state.slots.interests is None
-            and state.slots.destination_city
-            and state.slots.duration_days
-        ):
-            message = (
-                f"A {state.slots.duration_days}-day trip to {state.slots.destination_city} sounds fun. "
-                "What do you enjoy when you travel? Maybe history, food, or art. "
-                "Or say 'surprise me' and I'll pick a mix for you."
-            )
-            state.last_question_field = "interests"
-        else:
-            message = router_result.response
-        if image_acknowledgment:
-            message = f"{image_acknowledgment} {message}"
-        response = {
-            "response_type": "clarification",
-            "message": message,
-            "itinerary": None,
-            "image_features": image_features,
-        }
-
-    # ── ACTION: SELECT HOTEL (during hotel_selection phase) ───────────────
-    elif action == "select_hotel" and state.phase == ConversationPhase.HOTEL_SELECTION:
-        response = await _handle_select_hotel(
-            state, effective_message, router_result, image_features,
-        )
-
-    # ── ACTION: APPROVE EXISTING ITINERARY ──────────────────────────────────
-    elif action == "approve_itinerary":
-        # Check accommodation type change FIRST, regardless of phase,
-        # so it's applied whether we go to FLIGHT_SELECTION or HOTEL_SELECTION.
-        acc_type_change, star_class_change = _is_accommodation_type_change(
-        effective_message,
-        current_preferences=state.slots.accommodation_preferences,
-    ) or (None, None)
-        if acc_type_change or star_class_change is not None:
-            logger.info(
-                "[ConversationAgent] Accommodation type change '%s' intercepted during approval (deferred to _run_hotel_selection_and_present)",
-                acc_type_change,
-            )
-
-        # ── If in BOOKING phase, user approves → proceed to COMPLETED ──
-        if state.phase == ConversationPhase.BOOKING:
-            state.transition_to(ConversationPhase.COMPLETED)
-            booking_data = _build_booking_data(state)
-            flight_booking = None
-            has_offer = state.slots.selected_flight_offer is not None
-            logger.info(
-                "[ApproveBooking] selected_flight_offer present=%s",
-                has_offer,
-            )
-            if state.slots.selected_flight_offer:
-                selected = state.slots.selected_flight_offer
-                flight_booking = {
-                    "selected_offer": selected,
-                    "origin_city": state.slots.origin_city,
-                    "destination_city": state.slots.destination_city,
-                    "airline": selected.get("airline_name", selected.get("airline_code", "")),
-                    "flight_number": selected.get("flight_number", ""),
-                    "total_price": selected.get("total_price", 0),
-                    "currency": selected.get("currency", ""),
-                    "raw_offer": selected.get("raw_offer"),
-                    "trip_id": state.trip_id,
-                    "is_round_trip": bool(state.slots.is_round_trip),
-                }
-            final_message = _format_itinerary(state.itinerary, approved=True)
-            response = {
-                "response_type": "booking_confirmed",
-                "message": final_message + "\n\n💳 You can now proceed to payment through the app.",
-                "itinerary": state.itinerary,
-                "booking_data": booking_data,
-                "flight_booking": flight_booking,
-                "image_features": image_features,
-                "action": "approve_itinerary",
-            }
-
-        # ── If already in HOTEL_SELECTION ──────────────────────────────
-        elif state.phase == ConversationPhase.HOTEL_SELECTION:
-            # If the user asked for an accommodation type change (e.g. "provide resorts"),
-            # re-run hotel selection with the new preference instead of finalizing.
-            if acc_type_change or star_class_change is not None:
-                logger.info(
-                    "[ConversationAgent] Re-running hotel selection with type '%s'",
-                    acc_type_change,
-                )
-                response = await _run_hotel_selection_and_present(
-                    state, effective_message, image_features,
-                    acc_type_change=acc_type_change,
-                    star_class_change=star_class_change,
-                )
-            else:
-                hotels = (state.itinerary or {}).get("accommodation_suggestions", [])
-                if hotels:
-                    state.itinerary["selected_hotel"] = hotels[0]
-                state.approve_itinerary(itinerary_id=None)
-                if state.itinerary and state.itinerary.get("accommodation_suggestions"):
-                    final_message = _format_itinerary(state.itinerary, approved=True)
-                    response = {
-                          "response_type": "itinerary",
-                        "message": final_message,
-                        "itinerary": state.itinerary,
-                        "image_features": None,
-                        "action": "approve_itinerary",
-                        "ui": {"actions": ["replace_itinerary_card"]},
-                    }
-                else:
-                    response = {
-                        "response_type": "chat",
-                        "message": router_result.response,
-                        "itinerary": None,
-                        "image_features": None,
-                    }
-
-        # ── If in FLIGHT_SELECTION, "approve" means skip flights → show hotels ──
-        elif state.phase == ConversationPhase.FLIGHT_SELECTION:
-            # User is done with flights (or doesn't want them), proceed to hotels
-            response = await _run_hotel_selection_and_present(
-                state, effective_message, image_features,
-            )
-
-        # ── First-time approval: ask about flights before hotels ──
-        else:
-            state.transition_to(ConversationPhase.FLIGHT_SELECTION)
-            state.last_question_field = "origin_city"
-            if state.slots.origin_city:
-                message = (
-                    f"Your itinerary looks great! I have {state.slots.origin_city} saved as your home city. "
-                    "Want me to look for flights from there, choose another departure city, or skip flights?"
-                )
-            else:
-                message = (
-                    "Your itinerary looks great! Want me to look at flights too? "
-                    "If so, which city would you leave from? You can also skip flights."
-                )
-            response = {
-                "response_type": "chat",
-                "message": message,
-                "itinerary": state.itinerary,
-                "image_features": image_features,
-                "action": "approve_itinerary",
-            }
-
-    # ── ACTION: SEARCH FLIGHTS (during flight_selection phase) ─────────────
-    elif action == "search_flights" and state.phase == ConversationPhase.FLIGHT_SELECTION:
-        response = await _handle_search_flights(
-            state, effective_message, router_result, image_features,
-        )
-
-    # ── ACTION: SELECT FLIGHT (during flight_selection phase) ──────────────
-    elif action == "select_flight" and state.phase == ConversationPhase.FLIGHT_SELECTION:
-        response = await _handle_select_flight(
-            state, effective_message, router_result, image_features,
-        )
-
-    # ── ACTION: MODIFY EXISTING ITINERARY ───────────────────────────────────
-    elif action == "modify_itinerary":
-        if state.phase == ConversationPhase.ITINERARY_REVIEW:
-            response = await _handle_modify_itinerary(
-                user_id, state, effective_message, router_result, image_features, token,
-            )
-        elif state.phase == ConversationPhase.HOTEL_SELECTION:
-            # During hotel selection, accommodation type changes (e.g. "provide resorts")
-            # should re-run hotel selection, not return the full itinerary.
-            acc_type_change, star_class_change = _is_accommodation_type_change(
-                    effective_message,
-                    current_preferences=state.slots.accommodation_preferences,
-                ) or (None, None)
-            if acc_type_change or star_class_change is not None:
-                response = await _handle_select_hotel(
-                    state, effective_message, router_result, image_features,
-                )
-            else:
-                response = {
-                    "response_type": "chat",
-                    "message": router_result.response,
-                    "itinerary": None,
-                    "image_features": image_features,
-                }
-        else:
-            response = {
-                "response_type": "chat",
-                "message": router_result.response,
-                "itinerary": None,
-                "image_features": image_features,
-            }
-
-    # ── ACTION: ANSWER A QUESTION ──────────────────────────────────────────
-    elif action == "answer_question":
-        message = router_result.response
-        if image_acknowledgment:
-            message = f"{image_acknowledgment} {message}"
-        include_itinerary = state.phase == ConversationPhase.ITINERARY_REVIEW
-        response = {
-            "response_type": "chat",
-            "message": message,
-            "itinerary": state.itinerary if include_itinerary else None,
-            "image_features": image_features,
-        }
-        # When the LLM misroutes a modification (e.g. "remove outdoors") as
-        # answer_question, the itinerary data is still present but the card
-        # would be suppressed because response_type is "chat" not "itinerary".
-        # Adding the replace_itinerary_card action ensures the card renders.
-        if include_itinerary and state.itinerary:
-            response["ui"] = {"actions": ["replace_itinerary_card"]}
-
-    # ── DEFAULT ACTION ─────────────────────────────────────────────────────
-    else:
-        message = router_result.response or "I'm here to help!"
-        if image_acknowledgment:
-            message = f"{image_acknowledgment} {message}"
-        response = {
-            "response_type": "chat",
-            "message": message,
-            "itinerary": None,
-            "image_features": image_features,
-        }
-
-    # Enrich itinerary responses with preference data for the pre-itinerary message
-    if response and response.get("itinerary") and isinstance(response.get("itinerary"), dict):
-        _prefs = _build_preference_summary(state.slots)
-        if _prefs:
-            response["preference_summary"] = _prefs
-
-    if response and response.get("message"):
-        state.add_assistant_message(response["message"])
-
-    return response
-
-def _remove_em_dashes(value: Any) -> Any:
-    """Keep all chat text readable without em dash punctuation."""
-    if isinstance(value, str):
-        return value.replace(" — ", ", ").replace("—", ", ")
-    if isinstance(value, list):
-        return [_remove_em_dashes(item) for item in value]
-    if isinstance(value, tuple):
-        return tuple(_remove_em_dashes(item) for item in value)
+def _json_safe(value: Any) -> Any:
+    """Convert cached turn responses to values supported by Redis JSON."""
+    if hasattr(value, "model_dump"):
+        return _json_safe(value.model_dump(mode="json"))
     if isinstance(value, dict):
-        return {key: _remove_em_dashes(item) for key, item in value.items()}
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
     return value
+
+
+def _build_stream_result_data(
+    response: dict,
+    *,
+    message: str,
+    phase: str,
+    session_id: str,
+) -> Optional[dict]:
+    """Build the structured result payload used by original and retried turns."""
+    if not response or not (
+        response.get("response_type") in {"itinerary", "booking", "booking_confirmed"}
+        or _card_backed_itinerary_response(response)
+        or response.get("validation")
+        or response.get("flight_search_results")
+        or response.get("flight_booking")
+        or response.get("image_features")
+        or response.get("accommodation_preferences")
+    ):
+        return None
+
+    result_data = {
+        "message": message,
+        "response_type": response.get("response_type"),
+        "phase": phase,
+        "session_id": session_id,
+        "ui": response.get("ui"),
+    }
+    if response.get("action"):
+        result_data["action"] = response["action"]
+    if response.get("itinerary") and _card_backed_itinerary_response(response):
+        result_data["itinerary"] = response["itinerary"]
+
+    for field_name in (
+        "profile", "explanation", "agent_messages", "agent_metrics", "validation",
+        "pool_state", "image_features", "accommodation_preferences",
+    ):
+        value = response.get(field_name)
+        if value:
+            result_data[field_name] = _json_safe(value)
+
+    if response.get("accommodation_preferences") and response.get("itinerary"):
+        accom_suggestions = response["itinerary"].get("accommodation_suggestions", [])
+        if accom_suggestions:
+            result_data["hotel_options"] = {
+                "options": accom_suggestions,
+                "accommodation_preferences": _json_safe(response["accommodation_preferences"]),
+            }
+    for field_name in (
+        "booking_data", "flight_booking", "flight_search_results", "trip_type",
+        "departure_date", "return_date", "cabin_class", "duration_days",
+    ):
+        if response.get(field_name):
+            result_data[field_name] = _json_safe(response[field_name])
+    return result_data
+
+
+async def _stream_cached_turn(state: ConversationState, cached_turn: dict):
+    response = cached_turn.get("response") or {}
+    phase_value = cached_turn.get("phase", state.phase.value)
+    message = _display_message_for_response(response, phase_value)
+    yield {"type": "phase", "data": {"phase": phase_value}}
+    async for chunk in _stream_text(message):
+        yield chunk
+    result_data = _build_stream_result_data(
+        response,
+        message=message,
+        phase=phase_value,
+        session_id=state.session_id,
+    )
+    if result_data:
+        yield {"type": "result", "data": result_data}
+    yield {"type": "done", "data": None}
 
 
 def _prepare_message(user_message: Optional[str], image_features: Optional[VisionFeatures] = None) -> str:
@@ -973,7 +304,10 @@ def _get_user_lock(user_id: str) -> asyncio.Lock:
         _user_locks.move_to_end(user_id)
     else:
         if len(_user_locks) >= _MAX_USER_LOCKS:
-            _user_locks.popitem(last=False)
+            for candidate_id, candidate_lock in tuple(_user_locks.items()):
+                if not candidate_lock.locked():
+                    del _user_locks[candidate_id]
+                    break
         _user_locks[user_id] = asyncio.Lock()
     return _user_locks[user_id]
 
@@ -985,14 +319,18 @@ async def handle_chat(
     token: Optional[str] = None,
     session_id: Optional[str] = None,
     recovery_state: Optional[dict] = None,
+    dependencies: WorkflowDependencies | None = None,
 ) -> dict:
+    dependencies = dependencies or default_workflow_dependencies()
     lock = _get_user_lock(user_id)
     async with lock:
-        manager = await get_session_manager()
+        manager = await dependencies.session_manager_factory()
         state = await manager.resume_or_create(user_id, session_id, recovery_state=recovery_state)
         image_features = await _parse_image(image_bytes)
         effective_message = _prepare_message(user_message, image_features)
-        response = await _process_message(user_id, state, effective_message, image_features, token)
+        response = await _process_message(
+            user_id, state, effective_message, image_features, token, dependencies
+        )
         await manager.save(state)
         await manager.extend_ttl(state.session_id)
 
@@ -1009,12 +347,28 @@ async def handle_chat(
 
         return response
 
-async def handle_chat_stream(user_id, user_message, image_bytes=None, token=None, session_id=None, initial_pool_state=None, recovery_state=None, home_city=None):
+async def handle_chat_stream(
+    user_id,
+    user_message,
+    image_bytes=None,
+    token=None,
+    session_id=None,
+    initial_pool_state=None,
+    recovery_state=None,
+    home_city=None,
+    dependencies: WorkflowDependencies | None = None,
+    turn_id: str | None = None,
+):
+    dependencies = dependencies or default_workflow_dependencies()
     lock = _get_user_lock(user_id)
 
     async with lock:
-        manager = await get_session_manager()
+        manager = await dependencies.session_manager_factory()
+        if turn_id and not session_id:
+            session_id = await manager.get_turn_session_id(user_id, turn_id)
         state = await manager.resume_or_create(user_id, session_id, recovery_state=recovery_state)
+        if turn_id:
+            await manager.bind_turn_session(user_id, turn_id, state.session_id)
         if (
             home_city
             and not state.slots.origin_city
@@ -1034,16 +388,69 @@ async def handle_chat_stream(user_id, user_message, image_bytes=None, token=None
             state.hydrate_pool(initial_pool_state)
             await manager.save(state)
 
-        yield {"type": "session", "data": {"session_id": state.session_id, "phase": state.phase.value}}
+        cached_turn = state.processed_turns.get(turn_id) if turn_id else None
+        owns_turn_claim = False
+        yield {
+            "type": "session",
+            "data": {
+                "session_id": state.session_id,
+                "phase": state.phase.value,
+                "trip_id": state.trip_id,
+                "duplicate": bool(cached_turn),
+                "persisted": bool(cached_turn and cached_turn.get("persisted")),
+            },
+        }
 
-        image_features = await _parse_image(image_bytes)
+        if cached_turn and cached_turn.get("persisted"):
+            async for chunk in _stream_cached_turn(state, cached_turn):
+                yield chunk
+            return
+
+        if turn_id:
+            claim_result = await manager.claim_turn_processing(user_id, turn_id)
+            owns_turn_claim = claim_result is True
+            while claim_result is False:
+                await asyncio.sleep(0.25)
+                refreshed_state = await manager.load(state.session_id)
+                if refreshed_state:
+                    refreshed_turn = refreshed_state.processed_turns.get(turn_id)
+                    if refreshed_turn:
+                        state = refreshed_state
+                        cached_turn = refreshed_turn
+                        break
+                claim_result = await manager.claim_turn_processing(user_id, turn_id)
+                owns_turn_claim = claim_result is True
+
+        if cached_turn:
+            yield {
+                "type": "session",
+                "data": {
+                    "session_id": state.session_id,
+                    "phase": state.phase.value,
+                    "trip_id": state.trip_id,
+                    "duplicate": True,
+                    "persisted": bool(cached_turn.get("persisted")),
+                },
+            }
+            async for chunk in _stream_cached_turn(state, cached_turn):
+                yield chunk
+            return
+
+        try:
+            image_features = await _parse_image(image_bytes)
+        except BaseException:
+            if owns_turn_claim:
+                await manager.release_turn_processing(user_id, turn_id)
+            raise
         effective_message = _prepare_message(user_message, image_features)
 
         from ai_engine.graph.progress import get_progress_queue, remove_progress_queue
 
         progress_queue = get_progress_queue(state.session_id)
         pipeline_task = asyncio.create_task(
-            _process_message(user_id, state, effective_message, image_features, token)
+            _process_message(
+                user_id, state, effective_message, image_features, token, dependencies
+            )
         )
 
         # Always consume the progress queue while the pipeline is running,
@@ -1068,14 +475,46 @@ async def handle_chat_stream(user_id, user_message, image_bytes=None, token=None
                 except asyncio.TimeoutError:
                     break
         finally:
+            if not pipeline_task.done():
+                pipeline_task.cancel()
+                try:
+                    await pipeline_task
+                except asyncio.CancelledError:
+                    pass
+                if owns_turn_claim:
+                    await manager.release_turn_processing(user_id, turn_id)
+            else:
+                try:
+                    completed_response = pipeline_task.result()
+                except BaseException:
+                    if owns_turn_claim:
+                        await manager.release_turn_processing(user_id, turn_id)
+                else:
+                    if turn_id:
+                        cleaned_response = _normalize_response_text(completed_response)
+                        for history_message in state.history:
+                            if history_message.role == "assistant":
+                                history_message.content = _normalize_chat_text(
+                                    history_message.content
+                                )
+                        state.processed_turns[turn_id] = {
+                            "response": _json_safe(cleaned_response),
+                            "phase": state.phase.value,
+                            "persisted": False,
+                        }
+                        while len(state.processed_turns) > 3:
+                            state.processed_turns.pop(next(iter(state.processed_turns)))
+                        await manager.save(state)
+                    # Keep the distributed claim until the websocket route has
+                    # committed its database side effects. A reconnect can
+                    # replay this result without applying those effects twice.
             remove_progress_queue(state.session_id)
 
         response = await pipeline_task
-        response = _remove_em_dashes(response)
-        state.itinerary = _remove_em_dashes(state.itinerary)
+        response = _normalize_response_text(response)
         for history_message in state.history:
             if history_message.role == "assistant":
-                history_message.content = _remove_em_dashes(history_message.content)
+                history_message.content = _normalize_chat_text(history_message.content)
 
         # Persist state to Redis with explicit failure checking.
         # If save fails silently, the next message will NOT find this
@@ -1125,20 +564,6 @@ async def handle_chat_stream(user_id, user_message, image_bytes=None, token=None
     # "response.get("itinerary")" so that hotel modification responses
     # (which carry itinerary data silently for Flutter but don't need a
     # card refresh) don't trigger a result event with full itinerary data.
-    logger.info(
-        "[DEBUG_HOTEL_CARD] handle_chat_stream condition check: '"
-        "response_type=%s has_itinerary=%s has_accom_prefs=%s '"
-        "has_flight_results=%s has_flight_booking=%s has_image=%s '"
-        "has_validation=%s is_card_backed=%s",
-        response.get('response_type') if response else 'None',
-        bool(response and response.get('itinerary')),
-        bool(response and response.get('accommodation_preferences')),
-        bool(response and response.get('flight_search_results')),
-        bool(response and response.get('flight_booking')),
-        bool(response and response.get('image_features')),
-        bool(response and response.get('validation')),
-        _card_backed_itinerary_response(response) if response else False,
-    )
     if response and (
         response.get("response_type") == "itinerary"
         or response.get("response_type") == "booking"
@@ -1223,16 +648,6 @@ async def handle_chat_stream(user_id, user_message, image_bytes=None, token=None
         if response.get("duration_days"):
             result_data["duration_days"] = response["duration_days"]
 
-        logger.info(
-            "[DEBUG_HOTEL_CARD] Yielding result event: keys=%s '"
-            "has_hotel_options=%s has_accom_prefs=%s '"
-            "accom_suggestions_in_itinerary=%s",
-            list(result_data.keys()),
-            bool(result_data.get('hotel_options')),
-            bool(result_data.get('accommodation_preferences')),
-            bool(result_data.get('hotel_options', {}).get('options')),
-        )
-
         yield {"type": "result", "data": result_data}
 
     yield {"type": "done", "data": None}
@@ -1240,1696 +655,3 @@ async def handle_chat_stream(user_id, user_message, image_bytes=None, token=None
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
 # ── Flight Selection Helpers ───────────────────────────────────────────────
-
-def _parse_date_to_iso(date_str: str | None) -> str | None:
-    """Parse a user-provided date string to ISO format (YYYY-MM-DD).
-
-    Tries common formats and falls back to None if parsing fails.
-    """
-    if not date_str:
-        return None
-    date_str = re.sub(r"^(?:on|for)\s+", "", date_str.strip(), flags=re.IGNORECASE)
-
-    # Already ISO format
-    try:
-        datetime.strptime(date_str, "%Y-%m-%d")
-        return date_str
-    except ValueError:
-        pass
-
-    # Try common natural-language formats
-    for fmt in (
-        "%B %d, %Y", "%b %d, %Y",           # July 28, 2026 / Jul 28, 2026
-        "%B %d %Y", "%b %d %Y",              # July 28 2026 / Jul 28 2026
-        "%d %B %Y", "%d %b %Y",              # 28 July 2026 / 28 Jul 2026
-        "%d/%m/%Y", "%m/%d/%Y",              # 28/07/2026 / 07/28/2026
-        "%d-%m-%Y", "%m-%d-%Y",              # 28-07-2026 / 07-28-2026
-        "%Y/%m/%d",                           # 2026/07/28
-        "%d.%m.%Y",                            # 28.07.2026
-    ):
-        try:
-            parsed = datetime.strptime(date_str, fmt)
-            return parsed.strftime("%Y-%m-%d")
-        except ValueError:
-            continue
-
-    # Try ordinal formats (e.g. "second of july", "1st of July", "3rd of July")
-    # Remove ordinals and "of" to normalize
-    import re
-    normalized = re.sub(r'(\d+)(st|nd|rd|th)', r'\1', date_str, flags=re.IGNORECASE)
-    normalized = re.sub(r'\bof\b', '', normalized, flags=re.IGNORECASE)
-    normalized = normalized.strip()
-
-    for fmt in (
-        "%B %d %Y", "%b %d %Y",              # July 28 2026 / Jul 28 2026
-        "%d %B %Y", "%d %b %Y",              # 28 July 2026 / 28 Jul 2026
-    ):
-        try:
-            parsed = datetime.strptime(normalized, fmt)
-            return parsed.strftime("%Y-%m-%d")
-        except ValueError:
-            continue
-
-    # Try dates without a year. Choose the next occurrence, not a date that has passed.
-    today = datetime.now().date()
-    for value in (date_str, normalized):
-        for fmt in ("%B %d %Y", "%b %d %Y"):
-            for year in (today.year, today.year + 1):
-                try:
-                    parsed = datetime.strptime(f"{value} {year}", fmt)
-                except ValueError:
-                    continue
-                if parsed.date() >= today:
-                    return parsed.strftime("%Y-%m-%d")
-
-    logger.info("[DateParser] Could not parse date: %r", date_str)
-    return None
-
-
-def _extract_date_range(date_str: str | None) -> tuple[str | None, str | None]:
-    """Return departure and optional return parts from a natural date range."""
-    if not date_str:
-        return None, None
-    match = re.match(
-        r"^(.+?)\s+(?:to|through|returning|[-\u2013\u2014])\s+(.+)$",
-        date_str.strip(),
-        re.IGNORECASE,
-    )
-    if match:
-        return match.group(1).strip(), match.group(2).strip()
-    return date_str.strip(), None
-
-
-async def _handle_search_flights(
-    state: ConversationState,
-    effective_message: str,
-    router_result,
-    image_features: Optional[VisionFeatures],
-) -> dict:
-    """Handle the search_flights action — search and present flight options."""
-    extracted = router_result.extracted
-    origin = extracted.get("origin_city") or state.slots.origin_city
-
-    if not origin:
-        state.last_question_field = "origin_city"
-        message = "Which city would you like to fly from?"
-        return {
-            "response_type": "chat",
-            "message": message,
-            "itinerary": state.itinerary,
-            "image_features": image_features,
-        }
-
-    # Store origin
-    state.slots.origin_city = origin
-    dest = state.slots.destination_city or ""
-    group_size = state.slots.group_size or 1
-
-    # ── Check for cabin class preference ────────────────────────────────
-    cabin_class = extracted.get("cabin_class") or state.slots.preferred_cabin_class
-    if cabin_class:
-        cabin_class = cabin_class.upper().strip()
-        valid_classes = {"ECONOMY", "PREMIUM_ECONOMY", "BUSINESS", "FIRST"}
-        if cabin_class not in valid_classes:
-            mapping = {
-                "FIRST CLASS": "FIRST", "FIRST-CLASS": "FIRST", "1ST CLASS": "FIRST",
-                "BUSINESS CLASS": "BUSINESS", "BUSINESS-CLASS": "BUSINESS",
-                "PREMIUM ECONOMY": "PREMIUM_ECONOMY", "PREMIUM": "PREMIUM_ECONOMY",
-                "ECONOMY CLASS": "ECONOMY", "ECONOMY-CLASS": "ECONOMY", "COACH": "ECONOMY",
-            }
-            cabin_class = mapping.get(cabin_class, None)
-        if cabin_class:
-            state.slots.preferred_cabin_class = cabin_class
-
-    # ── Auto-set round-trip from trip duration (Option A) ──────────────
-    # If the user has a multi-day trip planned, auto-infer round-trip and
-    # compute the return date from departure_date + duration_days.
-    # No need to ask "one-way or round-trip?" or "what date returning?".
-    if state.slots.is_round_trip is None and state.slots.duration_days and state.slots.duration_days >= 1:
-        state.slots.is_round_trip = True
-        logger.info(
-            "[FlightSelection] Auto-set round-trip from duration=%d days",
-            state.slots.duration_days,
-        )
-
-    # Allow explicit override if the user said "one-way"
-    is_round_trip = extracted.get("is_round_trip")
-    if is_round_trip is not None:
-        state.slots.is_round_trip = is_round_trip
-        if is_round_trip is False:
-            if state.slots.return_date:
-                logger.info(
-                    "[FlightSelection] Clearing return date for one-way flight: %s",
-                    state.slots.return_date,
-                )
-            state.slots.return_date = None
-
-    # ── Check for departure date ────────────────────────────────────────
-    travel_dates = extracted.get("travel_dates") or state.slots.travel_dates or None
-    if not travel_dates:
-        state.last_question_field = "travel_dates"
-        if state.slots.is_round_trip and state.slots.duration_days:
-            message = (
-                f"Your {state.slots.duration_days}-day trip means I can set your return flight "
-                f"{state.slots.duration_days} days after you leave. What departure date works for you? "
-                "If you want to come back on a different day, just tell me that date too."
-            )
-        else:
-            message = f"What date would you like to leave from {origin}?"
-        return {
-            "response_type": "chat",
-            "message": message,
-            "itinerary": state.itinerary,
-            "image_features": image_features,
-        }
-
-    departure_text, range_return_text = _extract_date_range(travel_dates)
-    departure_date = _parse_date_to_iso(departure_text)
-    if not departure_date:
-        state.slots.travel_dates = None
-        state.last_question_field = "travel_dates"
-        return {
-            "response_type": "chat",
-            "message": "I couldn't make out that departure date. What future date would you like to leave?",
-            "itinerary": state.itinerary,
-            "image_features": image_features,
-        }
-
-    if datetime.strptime(departure_date, "%Y-%m-%d").date() < datetime.now().date():
-        state.slots.travel_dates = None
-        state.slots.return_date = None
-        state.last_question_field = "travel_dates"
-        return {
-            "response_type": "chat",
-            "message": f"{departure_date} has already passed. What future departure date should I look for?",
-            "itinerary": state.itinerary,
-            "image_features": image_features,
-        }
-
-    return_date = None
-    explicit_return_date = extracted.get("return_date") or range_return_text
-    if (
-        not explicit_return_date
-        and not extracted.get("travel_dates")
-        and extracted.get("is_round_trip") is None
-    ):
-        explicit_return_date = state.slots.return_date
-    if not state.slots.is_round_trip:
-        state.slots.return_date = None
-    elif explicit_return_date:
-        parsed_return_date = _parse_date_to_iso(explicit_return_date)
-        if parsed_return_date and parsed_return_date <= departure_date and not re.search(r"\b\d{4}\b", explicit_return_date):
-            departure_year = int(departure_date[:4])
-            for year in (departure_year, departure_year + 1):
-                candidate = _parse_date_to_iso(f"{explicit_return_date} {year}")
-                if candidate and candidate > departure_date:
-                    parsed_return_date = candidate
-                    break
-        if not parsed_return_date:
-            state.last_question_field = "travel_dates"
-            return {
-                "response_type": "chat",
-                "message": "I have your departure date. What date would you like to come back?",
-                "itinerary": state.itinerary,
-                "image_features": image_features,
-            }
-        if parsed_return_date <= departure_date:
-            state.slots.return_date = None
-            state.last_question_field = "travel_dates"
-            return {
-                "response_type": "chat",
-                "message": "Your return date needs to be after your departure. What later date works for you?",
-                "itinerary": state.itinerary,
-                "image_features": image_features,
-            }
-        return_date = parsed_return_date
-        state.slots.return_date = return_date
-        logger.info("[FlightSelection] Using explicit return date: %s", return_date)
-    elif departure_date and state.slots.duration_days:
-        try:
-            dep = datetime.strptime(departure_date, "%Y-%m-%d")
-            ret = dep + timedelta(days=state.slots.duration_days)
-            return_date = ret.strftime("%Y-%m-%d")
-            state.slots.return_date = return_date
-            logger.info(
-                "[FlightSelection] Auto-computed return date: %s (depart=%s + %d days)",
-                return_date, departure_date, state.slots.duration_days,
-            )
-        except (ValueError, TypeError):
-            logger.warning("[FlightSelection] Could not compute return date from %r", departure_date)
-
-    if state.slots.is_round_trip and state.slots.duration_days:
-        if state.last_question_field == "return_date" and not explicit_return_date:
-            state.slots.return_date = None
-            state.last_question_field = "return_date"
-            return {
-                "response_type": "chat",
-                "message": "What return date would you prefer?",
-                "itinerary": state.itinerary,
-                "image_features": image_features,
-            }
-        if (
-            not explicit_return_date
-            and return_date
-            and state.last_question_field != "return_date_confirmation"
-        ):
-            state.last_question_field = "return_date_confirmation"
-            return_day = datetime.strptime(return_date, "%Y-%m-%d").strftime("%B %d, %Y").replace(" 0", " ")
-            return {
-                "response_type": "chat",
-                "message": (
-                    f"Based on your {state.slots.duration_days}-day trip, your return would be {return_day}. "
-                    "Does that work, or would you like a different return date?"
-                ),
-                "itinerary": state.itinerary,
-                "image_features": image_features,
-            }
-
-    trip_type = "round-trip" if state.slots.is_round_trip else "one-way"
-    cabin_label = f" ({cabin_class})" if cabin_class else ""
-    return_label = f" → return {return_date}" if return_date else ""
-    logger.info(
-        "[FlightSelection] Searching %s flights: %s → %s (depart=%s%s, adults=%s, cabin=%s)",
-        trip_type, origin, dest, departure_date or "(30-day default)", return_label,
-        group_size, cabin_class or "any",
-    )
-
-    state.slots.flight_search_results = None
-    try:
-        offers = await search_flights_for_trip(
-            origin_city=origin,
-            destination_city=dest,
-            departure_date=departure_date,
-            adults=group_size,
-            cabin_class=cabin_class,
-            return_date=return_date,
-        )
-    except FlightLocationNotFound as exc:
-        city = str(exc)
-        state.last_question_field = exc.field
-        if exc.field == "origin_city":
-            message = f"I couldn't match {city} to an airport. Which nearby city would you like to fly from?"
-        else:
-            message = f"I couldn't find an airport near {city}. Which nearby destination city should I search?"
-        return {
-            "response_type": "chat",
-            "message": message,
-            "itinerary": state.itinerary,
-            "image_features": image_features,
-        }
-    except FlightSearchUnavailable:
-        state.last_question_field = "flight_search"
-        return {
-            "response_type": "chat",
-            "message": "Flight search is having a hiccup right now. Try again in a bit, or we can move on to hotels.",
-            "itinerary": state.itinerary,
-            "image_features": image_features,
-        }
-    state.slots.flight_search_results = offers
-
-    if not offers:
-        state.last_question_field = "travel_dates"
-        state.slots.travel_dates = None
-        state.slots.return_date = None
-        message = (
-            f"I couldn't find {trip_type} flights from {origin} to {dest} on {departure_date}"
-            f"{f' returning {return_date}' if return_date else ''}. "
-            "Want to try another date, or shall we move on to hotels?"
-        )
-    else:
-        flight_text = format_flight_options(offers, cabin_class_filter=cabin_class)
-        header_note = f" {cabin_class}" if cabin_class else ""
-        return_note = f", returning {return_date}" if return_date else ""
-        message = (
-            f"Here are the available{header_note} {trip_type} flights "
-            f"from {origin} to {dest} on {departure_date}{return_note}:\n\n"
-            f"{flight_text}\n"
-            f"Which one catches your eye? (Just say the number or airline name.)"
-        )
-
-    return {
-        "response_type": "chat",
-        "message": message,
-        "itinerary": state.itinerary,
-        "image_features": image_features,
-        "flight_search_results": offers[:3] if offers else [],
-        "trip_type": trip_type,
-        "departure_date": departure_date,
-        "return_date": return_date,
-        "cabin_class": cabin_class,
-        "duration_days": state.slots.duration_days,
-    }
-
-async def _handle_select_flight(
-    state: ConversationState,
-    effective_message: str,
-    router_result,
-    image_features: Optional[VisionFeatures],
-) -> dict:
-    """Handle the select_flight action — store selection and proceed to hotels.
-
-    If the user instead requests a different cabin class (e.g. "provide first class
-    flights"), we intercept it here and re-route to _handle_search_flights with
-    the updated cabin class preference — just like _handle_select_hotel intercepts
-    accommodation type changes.
-    """
-    # ── Check for cabin class request first ─────────────────────────
-    cabin_class = _is_cabin_class_request(effective_message)
-    if cabin_class:
-        logger.info(
-            "[SelectFlight] Cabin class request '%s' detected — re-routing to search",
-            cabin_class,
-        )
-        # Store the cabin class preference on slots so _handle_search_flights picks it up
-        state.slots.preferred_cabin_class = cabin_class
-        return await _handle_search_flights(
-            state, effective_message, router_result, image_features,
-        )
-
-    offers = state.slots.flight_search_results or []
-    extracted = router_result.extracted
-    selected_number = extracted.get("selected_flight_number")
-
-    selected = extract_flight_selection(effective_message, offers, selected_number)
-
-    if not selected:
-        # Could not determine which flight
-        message = (
-            "I didn't catch which flight you want. Please try again with "
-            "the number (e.g. 'flight 2') or airline name."
-        )
-        return {
-            "response_type": "chat",
-            "message": message,
-            "itinerary": state.itinerary,
-            "image_features": image_features,
-        }
-
-    # Store the selected flight offer in slots
-    state.slots.selected_flight_offer = selected
-
-    logger.info(
-        "[FlightSelection] User selected flight: %s %s (%s %s)",
-        selected.get("airline_name", ""),
-        selected.get("flight_number", ""),
-        selected.get("total_price", "?"),
-        selected.get("currency", ""),
-    )
-
-    # DEBUG: Deep inspection of selected offer's raw_offer
-    raw_val = selected.get("raw_offer")
-    logger.info(
-        "[_handle_select_flight] SELECTED offer keys=%s, raw_offer key present=%s, raw_offer value type=%s, raw_offer is None=%s",
-        list(selected.keys()),
-        "raw_offer" in selected,
-        type(raw_val).__name__,
-        raw_val is None,
-    )
-    if raw_val is not None and isinstance(raw_val, dict):
-        logger.info(
-            "[_handle_select_flight] raw_offer has %d keys: %s",
-            len(raw_val),
-            list(raw_val.keys())[:20],
-        )
-        for key in ["id", "type", "source", "instantTicketingRequired"]:
-            if key in raw_val:
-                logger.info("[_handle_select_flight] raw_offer.%s=%s", key, raw_val[key])
-
-    # Build flight booking info for the Flutter client
-    has_raw = selected.get("raw_offer") is not None
-    logger.info(
-        "[SelectFlight] Building flight_booking - selected=%s %s, "
-        "raw_offer present=%s, raw_offer type=%s",
-        selected.get("airline_name", ""),
-        selected.get("flight_number", ""),
-        has_raw,
-        type(selected.get("raw_offer")).__name__ if selected.get("raw_offer") else "None",
-    )
-    flight_booking = {
-        "selected_offer": selected,
-        "origin_city": state.slots.origin_city,
-        "destination_city": state.slots.destination_city,
-        "airline": selected.get("airline_name", selected.get("airline_code", "")),
-        "flight_number": selected.get("flight_number", ""),
-        "total_price": selected.get("total_price", 0),
-        "currency": selected.get("currency", ""),
-        "raw_offer": selected.get("raw_offer"),
-        "trip_id": state.trip_id,
-        "is_round_trip": bool(state.slots.is_round_trip),
-    }
-    if state.slots.return_date:
-        flight_booking["return_date"] = state.slots.return_date
-
-    # Present a summary to the user, then proceed to hotel selection
-    airline = selected.get("airline_name", selected.get("airline_code", "?"))
-    flight_num = selected.get("flight_number", "")
-    price = selected.get("total_price", 0)
-    currency = selected.get("currency", "")
-    origin_iata = selected.get("origin_iata", "")
-    dest_iata = selected.get("destination_iata", "")
-    depart = selected.get("departure_at_formatted", "")
-    arrival = selected.get("arrival_at_formatted", "")
-
-    selection_msg = (
-        f"✈️ Great choice! You selected:\n"
-        f"**{airline} {flight_num}**: {origin_iata} → {dest_iata}\n"
-        f"{depart} → {arrival}\n"
-        f"**{price} {currency}**\n\n"
-        f"Your flight details are saved. You can book through our payment system.\n"
-        f"Now, let's find you a place to stay!"
-    )
-
-    # Proceed to hotel selection
-    hotel_response = await _run_hotel_selection_and_present(
-        state, effective_message, image_features,
-    )
-
-    # Combine the flight selection message with hotel options
-    hotel_message = hotel_response.get("message", "")
-    combined_message = f"{selection_msg}\n\n{hotel_message}"
-
-    return {
-        "response_type": "chat",
-        "message": combined_message,
-        "itinerary": state.itinerary,
-        "image_features": image_features,
-        "flight_booking": flight_booking,
-        "agent_messages": hotel_response.get("agent_messages", []),
-        "accommodation_preferences": hotel_response.get("accommodation_preferences")
-            or state.slots.accommodation_preferences or [],
-    }
-
-async def _run_hotel_selection_and_present(
-    state: ConversationState,
-    effective_message: str,
-    image_features: Optional[VisionFeatures],
-    acc_type_change: str | None = None,
-    star_class_change: int | None = None,
-) -> dict:
-    """Run the hotel selection agent and present hotel options to the user.
-
-    This is called when transitioning from FLIGHT_SELECTION to HOTEL_SELECTION,
-    or when the user approves from ITINERARY_REVIEW with no flights needed.
-
-    If ``acc_type_change`` and ``star_class_change`` are provided, they are
-    used directly (no re-detection needed).  This avoids duplicate calls to
-    ``_is_accommodation_type_change`` when the caller has already detected
-    the change.
-    """
-    # Check if the user's message implies an accommodation type change
-    # (only re-detect if the caller hasn't already done so)
-    if acc_type_change is None and star_class_change is None:
-        acc_type_change, star_class_change = _is_accommodation_type_change(
-            effective_message,
-            current_preferences=state.slots.accommodation_preferences,
-        ) or (None, None)
-    if acc_type_change or star_class_change is not None:
-        logger.info(
-            "[ConversationAgent] Accommodation type change '%s' intercepted during approval",
-            acc_type_change,
-        )
-        _apply_accommodation_change(state.slots, acc_type_change, star_class=star_class_change)
-
-    # ── Search hotels directly from the DB (like flights) ─────────
-    hotel_agent_msgs: list[str] = []
-    if state.itinerary:
-        city = state.slots.destination_city or state.itinerary.get("destination", "")
-        if city:
-            acc_prefs = state.slots.accommodation_preferences or []
-            accommodation_type = None
-            if acc_prefs:
-                from ai_engine.tools.slot_normalizer import map_accommodation_to_type
-                accommodation_type = map_accommodation_to_type(acc_prefs)
-
-            hotels = await hs_search_hotels(
-                city=city,
-                accommodation_type=accommodation_type,
-                preferred_star_class=state.slots.preferred_hotel_star_class,
-                budget_level=state.slots.budget_level,
-                max_results=10,
-            )
-
-            state.slots.hotel_search_results = hotels
-            # Populate itinerary.accommodation_suggestions for Flutter compat
-            state.itinerary["accommodation_suggestions"] = [
-                {
-                    "id": h.get("id", ""),
-                    "name": h.get("name", ""),
-                    "sub_category": h.get("sub_category", ""),
-                    "accommodation_type": h.get("accommodation_type", "hotel"),
-                    "lat": h.get("lat", 0),
-                    "lon": h.get("lon", 0),
-                    "rating": h.get("rating", 0),
-                    "why_recommended": (
-                        f"{h.get('accommodation_type', 'Hotel').capitalize()} "
-                        f"near your route."
-                    ),
-                    "nightly_rate": h.get("nightly_rate", 0),
-                    "address": h.get("address", ""),
-                    "photos": (h.get("photos") or [])[:1],
-                }
-                for h in hotels
-            ]
-            hotel_agent_msgs.append(
-                f"[HotelAgent] Found {len(hotels)} hotels in {city}"
-            )
-            logger.info(
-                "[HotelAgent] Found %d hotels in '%s'", len(hotels), city,
-            )
-
-    logger.info(
-        "[DEBUG_HOTEL_CARD] _run_hotel_selection_and_present: acc_type_change=%s '"
-        "star_class_change=%s itinerary_has_accom=%s accom_suggestions_count=%d '"
-        "accom_prefs=%s phase=%s",
-        acc_type_change, star_class_change,
-        bool(state.itinerary and state.itinerary.get('accommodation_suggestions')),
-        len(state.itinerary.get('accommodation_suggestions', [])) if state.itinerary else 0,
-        state.slots.accommodation_preferences or [],
-        state.phase.value if hasattr(state, 'phase') else '?',
-    )
-
-    # ── Accommodation type change during approval ────────────
-    if acc_type_change or star_class_change is not None:
-        change_desc = acc_type_change or f"{star_class_change}-star"
-        if state.itinerary and state.itinerary.get("accommodation_suggestions"):
-            count = len(state.itinerary["accommodation_suggestions"])
-            return {
-                "response_type": "chat",
-                "message": (
-                    f"Updated your accommodation to {change_desc}. "
-                    f"I found {count} option{'s' if count != 1 else ''}."
-                ),
-                "itinerary": state.itinerary,
-                "image_features": image_features,
-                "agent_messages": hotel_agent_msgs,
-                "accommodation_preferences": state.slots.accommodation_preferences or [],
-            }
-        else:
-            return {
-                "response_type": "chat",
-                "message": f"Updated your accommodation to {change_desc}. "
-                          "You can approve or modify further.",
-                "itinerary": None,
-                "image_features": image_features,
-            }
-
-    # Transition to hotel selection phase — user picks their preferred hotel
-    state.transition_to(ConversationPhase.HOTEL_SELECTION)
-    hotel_prompt = _format_hotel_options(state.itinerary)
-
-    # If the user has a selected flight, mention it
-    flight_note = ""
-    if state.slots.selected_flight_offer:
-        flight = state.slots.selected_flight_offer
-        airline = flight.get("airline_name", flight.get("airline_code", ""))
-        flight_num = flight.get("flight_number", "")
-        flight_note = (
-            f"✈️ Your flight ({airline} {flight_num}) is noted. "
-            f"You can book it through the payment section.\n\n"
-        )
-
-    message = (
-        f"{flight_note}Here are the hotel options:\n\n"
-        f"{hotel_prompt}\n"
-        f"Which hotel would you like to stay at? You can pick by number, "
-        f"name, or just say 'looks good' to go with the first option."
-    )
-    return {
-        "response_type": "chat",
-        "message": message,
-        "itinerary": state.itinerary,
-        "image_features": image_features,
-        "agent_messages": hotel_agent_msgs,
-        "accommodation_preferences": state.slots.accommodation_preferences or [],
-    }
-
-
-def _detect_affected_days(original: dict, modified: dict) -> list[int]:
-    """Return day numbers whose stop lists changed."""
-    affected: list[int] = []
-    orig_days = {d.get("day_number"): d for d in original.get("days", []) if d.get("day_number") is not None}
-    mod_days = {d.get("day_number"): d for d in modified.get("days", []) if d.get("day_number") is not None}
-
-    for day_num in sorted(set(orig_days) | set(mod_days)):
-        orig_ids = [s.get("id") for s in orig_days.get(day_num, {}).get("stops", [])]
-        mod_ids = [s.get("id") for s in mod_days.get(day_num, {}).get("stops", [])]
-        if orig_ids != mod_ids:
-            affected.append(day_num)
-
-    return affected
-
-async def _post_edit_optimize(
-    modified: dict,
-    original: dict,
-    classification: dict | None = None,
-) -> tuple[dict, str | None]:
-    """Post-edit optimization: rebalance clustered slots, then run OSRM routing.
-
-    Returns:
-        A tuple of (modified_itinerary, route_optimization_message_or_None).
-        The message is suitable for appending to ``agent_messages``.
-    """
-    edit_type = (classification or {}).get("edit_type", "").upper()
-    if edit_type in ("RE_THEME", "CHANGE_HOTEL"):
-        return modified, None
-
-    # Step 1: Rebalance slot clustering before route optimization
-    from ai_engine.services.operations import _rebalance_clustered_slots
-    try:
-        rebalanced = _rebalance_clustered_slots(modified)
-        if rebalanced is not modified:
-            logger.info("[ConversationAgent] Rebalanced clustered slots after edit")
-            modified = rebalanced
-    except Exception as exc:
-        logger.warning("[ConversationAgent] Slot rebalancing failed: %s", exc)
-
-    # Step 2: Detect affected days for route optimization
-    affected = _detect_affected_days(original, modified)
-    target_day = (classification or {}).get("target_day")
-    if target_day and target_day not in affected:
-        affected.append(target_day)
-
-    if not affected and edit_type in (
-        "ADD_PLACE", "REPLACE_PLACE", "REORDER", "MOVE_DAY", "REMOVE",
-        "SWAP", "ADD", "EXCHANGE", "UNKNOWN",
-    ):
-        affected = [d.get("day_number") for d in modified.get("days", []) if d.get("day_number") is not None]
-
-    if not affected:
-        return modified, None
-
-    try:
-        result = await optimize_itinerary_days(modified, day_numbers=affected)
-        # Compute route stats for logging
-        n_days = len(result.get("days", []))
-        total_stops = sum(len(d.get("stops", [])) for d in result.get("days", []))
-        total_travel = sum(
-            d.get("total_travel_time_minutes", 0) for d in result.get("days", [])
-        )
-        route_msg = (
-            f"[RouteOptimizer] Post-edit: {n_days} days, "
-            f"{total_stops} stops, {total_travel:.0f} min total travel "
-            f"(re-optimized {len(affected)} affected day(s))"
-        )
-        logger.info("[ConversationAgent] %s", route_msg)
-        return result, route_msg
-    except Exception as exc:
-        logger.warning("[ConversationAgent] Post-edit route optimization failed: %s", exc)
-        return modified, None
-
-def _itinerary_response(
-    state: ConversationState,
-    modified: dict,
-    image_features: Optional[VisionFeatures],
-    agent_messages: list[str] | None = None,
-    validation: dict | None = None,
-) -> dict:
-    """Build a standard itinerary response and update conversation state."""
-    state.set_itinerary(
-        modified,
-        candidate_places=state.candidate_places,
-        filtered_places=state.filtered_places,
-    )
-    destination = modified.get("destination", "your trip")
-    days_list = modified.get("days", [])
-    total_stops = sum(len(d.get("stops", [])) for d in days_list)
-    num_days = len(days_list)
-    # Concise message for modifications — the itinerary card will show the full
-    # plan with all stops and details.  If the card doesn't render, this brief
-    # summary still gives the user useful context.
-    short_msg = f"Your {num_days}-day {destination} itinerary has been updated!"
-    if total_stops:
-        short_msg += f" ({total_stops} stop{'s' if total_stops > 1 else ''})"
-    response = {
-        "response_type": "itinerary",
-        "message": short_msg,
-        "itinerary": modified,
-        "image_features": image_features,
-        "pool_state": state.get_pool_state(),
-        "ui": {"actions": ["replace_itinerary_card"]},
-    }
-    if agent_messages:
-        response["agent_messages"] = agent_messages
-    if state.slots.accommodation_preferences:
-        response["accommodation_preferences"] = state.slots.accommodation_preferences
-    if validation:
-        response["validation"] = validation
-    return response
-
-def _modifier_blocked_response(
-    state: ConversationState,
-    modifier_note: str,
-    image_features: Optional[VisionFeatures],
-    agent_messages: list[str] | None = None,
-) -> dict:
-    """Return the unchanged itinerary with an explicit failure note (no full regen)."""
-    msgs = list(agent_messages or [])
-    if modifier_note:
-        msgs.append(f"[ModifierAgent] {modifier_note}")
-    message = _format_itinerary(state.itinerary)
-    if modifier_note:
-        message += f"\n\n⚠️ I couldn't apply that change: {modifier_note}"
-    return {
-        "response_type": "itinerary",
-        "message": message,
-        "itinerary": state.itinerary,
-        "image_features": image_features,
-        "pool_state": state.get_pool_state(),
-        "agent_messages": msgs,
-        "ui": {"actions": ["replace_itinerary_card"]},
-        "accommodation_preferences": state.slots.accommodation_preferences or [],
-    }
-
-
-async def _apply_modifier_edit(
-    state: ConversationState,
-    effective_message: str,
-    preferences: dict,
-    classification: dict,
-    original_itinerary: dict,
-    image_features: Optional[VisionFeatures],
-    agent_messages: list[str],
-) -> dict | None:
-    """Run modifier agent; return response dict if handled, else None."""
-    modified = await run_itinerary_modifier(
-        current_itinerary=original_itinerary,
-        modification_request=effective_message,
-        available_places=_available_pool(state),
-        preferences=preferences,
-        destination_city=state.slots.destination_city,
-        destination_country=state.slots.destination_country,
-    )
-    modifier_note = modified.pop("_modifier_note", "")
-    modifier_applied = _has_real_modifications(modified, original_itinerary)
-
-    if modifier_applied:
-        modified, route_msg = await _post_edit_optimize(modified, original_itinerary, classification)
-        trailing_note = modified.pop("_modifier_note", "")
-        if trailing_note:
-            modifier_note = f"{modifier_note}\n{trailing_note}".strip()
-        if modifier_note:
-            agent_messages.append(f"[ModifierAgent] {modifier_note}")
-        if route_msg:
-            agent_messages.append(route_msg)
-        return _itinerary_response(state, modified, image_features, agent_messages)
-
-    if modifier_note and is_surgical_edit(classification):
-        return _modifier_blocked_response(state, modifier_note, image_features, agent_messages)
-
-    return None
-
-async def _maybe_enrich_pools(
-    state: ConversationState,
-    modification_request: str,
-    classification: dict | None = None,
-) -> bool:
-    """Enrich stored pools from DB when category coverage is insufficient."""
-    if not state.slots.destination_city:
-        return False
-
-    need_db, reason = needs_database_query(
-        modification_request,
-        state.filtered_places,
-        state.candidate_places,
-        state.itinerary,
-        classification,
-    )
-    if not need_db or reason not in (
-        "missing_category",
-        "missing_semantic",
-        "insufficient_category",
-        "low_coverage",
-        "preference_shift",
-    ):
-        return False
-
-    enriched = await _enrich_candidate_pool_by_category(
-        modification_request=modification_request,
-        destination_city=state.slots.destination_city,
-        existing_pool=_available_pool(state),
-    )
-    if not enriched:
-        return False
-
-    existing_ids = {p.get("id") for p in _available_pool(state) if p.get("id")}
-    new_places = [p for p in enriched if p.get("id") not in existing_ids]
-    if not new_places:
-        return False
-
-    base_filtered = state.filtered_places or state.candidate_places or []
-    state.filtered_places = merge_pool_enrichment(base_filtered, new_places)
-    state.candidate_places = merge_pool_enrichment(state.candidate_places or [], new_places)
-    logger.info(
-        "[ConversationAgent] Enriched pools (%s) — filtered=%d candidate=%d",
-        reason,
-        len(state.filtered_places or []),
-        len(state.candidate_places or []),
-    )
-    return True
-
-def _has_real_modifications(mod: dict, orig: dict) -> bool:
-    if mod is orig:
-        return False
-
-    orig_stop_ids = [s["id"] for d in orig.get("days", []) for s in d.get("stops", []) if s.get("id")]
-    new_stop_ids = [s["id"] for d in mod.get("days", []) for s in d.get("stops", []) if s.get("id")]
-    if orig_stop_ids != new_stop_ids:
-        return True
-
-    orig_themes = {d.get("day_number"): d.get("theme") for d in orig.get("days", []) if d.get("day_number") is not None}
-    new_themes = {d.get("day_number"): d.get("theme") for d in mod.get("days", []) if d.get("day_number") is not None}
-    if orig_themes != new_themes:
-        return True
-
-    orig_hotel_types = {h.get("accommodation_type") for h in orig.get("accommodation_suggestions", [])}
-    new_hotel_types = {h.get("accommodation_type") for h in mod.get("accommodation_suggestions", [])}
-    if orig_hotel_types != new_hotel_types:
-        return True
-
-    orig_hotel_ids = {h["id"] for h in orig.get("accommodation_suggestions", []) if h.get("id")}
-    new_hotel_ids = {h["id"] for h in mod.get("accommodation_suggestions", []) if h.get("id")}
-    if orig_hotel_ids != new_hotel_ids:
-        return True
-
-    def _stop_signature(itinerary: dict) -> list[tuple]:
-        sig = []
-        for day in itinerary.get("days", []):
-            day_num = day.get("day_number")
-            for stop in day.get("stops", []):
-                sig.append((
-                    day_num,
-                    stop.get("id"),
-                    stop.get("suggested_time_of_day"),
-                ))
-        return sig
-
-    if _stop_signature(orig) != _stop_signature(mod):
-        return True
-
-    return False
-
-async def _swap_accommodation_surgically(itinerary: dict, destination_city: str, acc_add: list[str]) -> dict | None:
-    if not acc_add:
-        logger.warning("[AccommodationSwap] Empty acc_add — nothing to swap")
-        return None
-
-    canonical_type = map_accommodation_to_type(acc_add)
-    if not canonical_type:
-        logger.warning("[AccommodationSwap] Could not map %r to a canonical type", acc_add)
-        return None
-
-    all_places = await get_places_for_city(destination_city)
-    matching_hotels = [
-        p for p in all_places
-        if p.get("category") == "hotel"
-        and (
-            canonical_type in (p.get("accommodation_type") or "").lower()
-            or (p.get("accommodation_type") or "").lower() in canonical_type
-        )
-    ]
-
-    if not matching_hotels:
-        logger.warning("[AccommodationSwap] No hotels matching type '%s' found in %s", canonical_type, destination_city)
-        return None
-
-    matching_hotels.sort(key=lambda h: h.get("rating", 0) or 0, reverse=True)
-    top_hotels = matching_hotels[:5]
-    acc_display = canonical_type.capitalize() or "Accommodation"
-    for h in top_hotels:
-        if not h.get("why_recommended"):
-            h["why_recommended"] = (
-                f"This {canonical_type} is highly-rated and aligns with your "
-                f"preference for {acc_display.lower()} accommodation."
-            )
-
-    modified = copy.deepcopy(itinerary)
-    modified["accommodation_suggestions"] = top_hotels
-    logger.info("[AccommodationSwap] Swapped %d hotels with type '%s' — itinerary stops preserved", len(top_hotels), canonical_type)
-    return modified
-
-async def _enrich_candidate_pool_by_category(modification_request: str, destination_city: str, existing_pool: list[dict]) -> list[dict] | None:
-    from ai_engine.services.operations import (
-        _detect_category_hints,
-        filter_places_by_semantics,
-    )
-    from ai_engine.tools.places_tool import get_places_for_city
-
-    hints = _detect_category_hints(modification_request, pool=existing_pool)
-    cats: list[str] = hints.get("category", [])
-    subcats: list[str] = hints.get("sub_category", [])
-    semantics: list[str] = hints.get("semantic", [])
-
-    if not cats and not subcats and not semantics:
-        logger.debug("[EnrichPool] No category hints in '%s'", modification_request[:60])
-        return None
-
-    all_places = await get_places_for_city(destination_city)
-    if not all_places:
-        return None
-
-    matching = []
-    for p in all_places:
-        if subcats:
-            p_sub = (p.get("sub_category") or "").lower()
-            if p_sub not in subcats:
-                continue
-        elif cats:
-            p_cat = (p.get("category") or "").lower()
-            if p_cat not in cats:
-                continue
-        matching.append(p)
-
-    if semantics:
-        matching = filter_places_by_semantics(matching, semantics)
-
-    if not matching:
-        label = ", ".join(semantics or subcats or cats)
-        logger.info("[EnrichPool] No places matching '%s' found in %s", label, destination_city)
-        return None
-
-    matching.sort(key=lambda p: p.get("rating", 0) or 0, reverse=True)
-    matching = matching[:15]
-    existing_ids = {p.get("id") for p in existing_pool if p.get("id")}
-    new_places = [p for p in matching if p.get("id") not in existing_ids]
-
-    if not new_places:
-        logger.info("[EnrichPool] All matching places already in pool")
-        return None
-
-    enriched = list(existing_pool) + new_places
-    label = ", ".join(subcats or cats)
-    logger.info("[EnrichPool] Added %d new '%s' places to pool (total: %d)", len(new_places), label, len(enriched))
-    return enriched
-
-def _extract_adjustments_from_classification(classification: dict) -> dict:
-    """Extract preference adjustment fields from the edit classification.
-
-    When the classifier detected a preference edit (CHANGE_INTERESTS,
-    CHANGE_BUDGET, CHANGE_PACE, CHANGE_PREFERENCES), it may have already
-    populated the adjustment fields. Returns a dict in the same format as
-    `interpret_preference_adjustment`, or an empty dict if no adjustments
-    were found.
-    """
-    edit_type = (classification.get("edit_type") or "").upper()
-    if edit_type not in ("CHANGE_INTERESTS", "CHANGE_BUDGET", "CHANGE_PACE", "CHANGE_PREFERENCES"):
-        return {}
-
-    adjustments: dict[str, Any] = {}
-
-    interests_add = classification.get("interests_add")
-    interests_remove = classification.get("interests_remove")
-    if interests_add:
-        adjustments["interests_add"] = interests_add
-    if interests_remove:
-        adjustments["interests_remove"] = interests_remove
-
-    budget = classification.get("budget_level")
-    if budget:
-        adjustments["budget_level"] = budget
-
-    style = classification.get("travel_style")
-    if style:
-        adjustments["travel_style"] = style
-
-    pace = classification.get("pace")
-    if pace:
-        adjustments["pace"] = pace
-
-    food_add = classification.get("food_preferences_add")
-    food_remove = classification.get("food_preferences_remove")
-    if food_add:
-        adjustments["food_preferences_add"] = food_add
-    if food_remove:
-        adjustments["food_preferences_remove"] = food_remove
-
-    rerank_reason = classification.get("rerank_reason")
-    if rerank_reason:
-        adjustments["rerank_reason"] = rerank_reason
-
-    if adjustments:
-        logger.info(
-            "[EditClassifier] Using built-in adjustments: %s",
-            adjustments,
-        )
-
-    return adjustments
-
-
-@traced(name="modify_itinerary", tags=["conversation", "modify"], metadata={"component": "orchestrator"})
-async def _handle_modify_itinerary(
-    user_id: str,
-    state: ConversationState,
-    effective_message: str,
-    router_result,
-    image_features: Optional[VisionFeatures],
-    token: Optional[str],
-) -> dict:
-    # ── Early check: accommodation type change (e.g. "resorts instead of hotels") ──
-    # This intercepts BEFORE the classifier so that accommodation type changes are
-    # handled by _swap_accommodation_surgically (which replaces ALL hotels) rather
-    # than the modifier agent (which only changes one hotel at a time).
-    acc_type_change, star_class_change = _is_accommodation_type_change(effective_message) or (None, None)
-    if acc_type_change and state.itinerary and state.slots.destination_city:
-        logger.info(
-            "[ConversationAgent] Intercepted accommodation type change: %s → '%s'",
-            effective_message[:60], acc_type_change,
-        )
-        # Update slots with new accommodation preference
-        _apply_accommodation_change(state.slots, acc_type_change, star_class=star_class_change)
-        surgically_swapped = await _swap_accommodation_surgically(
-            itinerary=state.itinerary,
-            destination_city=state.slots.destination_city,
-            acc_add=[acc_type_change],
-        )
-        if surgically_swapped:
-            return _itinerary_response(
-                state,
-                surgically_swapped,
-                image_features,
-                agent_messages=[f"[AccommodationSwap] Updated all accommodations to {acc_type_change} — stops preserved"],
-            )
-
-    classification = await classify_edit(effective_message, state.itinerary)
-    edit_type = classification.get("edit_type", "UNKNOWN")
-    agent_messages = [f"[EditClassifier] {edit_type}: {classification.get('reasoning', '')}"]
-
-    preferences = {
-        "budget_level": state.slots.budget_level,
-        "travel_style": state.slots.travel_style,
-        "pace": state.slots.pace,
-        "interests": state.slots.interests or [],
-        "food_preferences": state.slots.food_preferences or [],
-        "accommodation_preferences": state.slots.accommodation_preferences or [],
-    }
-
-    need_db, db_reason = needs_database_query(
-        effective_message,
-        state.filtered_places,
-        state.candidate_places,
-        state.itinerary,
-        classification,
-    )
-    if need_db and db_reason == "regenerate_requested":
-        logger.info("[ConversationAgent] Classifier requested full regeneration")
-        return await _fallback_full_regeneration(
-            user_id, state, effective_message, router_result, image_features, token,
-            modifier_applied=False,
-            accommodations_updated=False,
-            show_fallback_note=False,
-        )
-
-    # Enrich pool BEFORE preference-shift / modifier paths so category-
-    # matching places are available for reranking and delta edits.
-    await _maybe_enrich_pools(state, effective_message, classification)
-
-    # ── Shared preference adjustment ─────────────────────────────────
-    # The edit classifier already includes adjustment fields for preference
-    # edits (interests_add/remove, budget_level, pace, etc.). Use those
-    # directly to save one LLM call. Only call interpret_preference_adjustment
-    # as a fallback when the classifier didn't supply them.
-    if _might_need_preference_update(classification):
-        adjustments = _extract_adjustments_from_classification(classification)
-        if not adjustments:
-            adjustments = await interpret_preference_adjustment(
-                effective_message, current_preferences=preferences
-            )
-    else:
-        adjustments = {}
-
-    if need_db and db_reason == "preference_shift":
-        if adjustments:
-            try:
-                reranked = await asyncio.wait_for(
-                    _rerank_and_replan(
-                        user_id=user_id,
-                        state=state,
-                        adjustments=adjustments,
-                        effective_message=effective_message,
-                        image_features=image_features,
-                    ), timeout=35.0
-                )
-            except asyncio.TimeoutError:
-                logger.warning(
-                    "[RerankReplan] Timeout (35s) for rerank — falling back to modifier agent"
-                )
-                reranked = None
-            if reranked:
-                return _itinerary_response(
-                    state,
-                    reranked["itinerary"],
-                    image_features,
-                    agent_messages + reranked.get("agent_messages", []),
-                    reranked.get("validation"),
-                )
-
-        # Rerank failed — try the modifier agent before full regeneration.
-        blocked = await _apply_modifier_edit(
-            state, effective_message, preferences, classification,
-            state.itinerary, image_features, agent_messages,
-        )
-        if blocked is not None:
-            return blocked
-
-        return await _fallback_full_regeneration(
-            user_id, state, effective_message, router_result, image_features, token,
-            modifier_applied=False,
-            accommodations_updated=False,
-            agent_messages=agent_messages,
-            show_fallback_note=False,
-        )
-
-    if is_preference_edit(classification) and not is_surgical_edit(classification):
-        if adjustments:
-            acc_add = adjustments.get("accommodation_preferences_add") or []
-            acc_remove = adjustments.get("accommodation_preferences_remove") or []
-            if acc_add or acc_remove:
-                _apply_adjustments_to_slots(state, adjustments)
-                surgically_swapped = await _swap_accommodation_surgically(
-                    itinerary=state.itinerary,
-                    destination_city=state.slots.destination_city or "",
-                    acc_add=acc_add,
-                )
-                if surgically_swapped:
-                    return _itinerary_response(
-                        state,
-                        surgically_swapped,
-                        image_features,
-                        agent_messages + ["[AccommodationSwap] Updated accommodation — stops preserved"],
-                    )
-            else:
-                try:
-                    reranked = await asyncio.wait_for(
-                        _rerank_and_replan(
-                            user_id=user_id,
-                            state=state,
-                            adjustments=adjustments,
-                            effective_message=effective_message,
-                            image_features=image_features,
-                        ), timeout=35.0
-                    )
-                except asyncio.TimeoutError:
-                    logger.warning(
-                        "[RerankReplan] Timeout (35s) for rerank — falling back to modifier agent"
-                    )
-                    reranked = None
-                if reranked:
-                    return _itinerary_response(
-                        state,
-                        reranked["itinerary"],
-                        image_features,
-                        agent_messages + reranked.get("agent_messages", []),
-                        reranked.get("validation"),
-                    )
-
-    if is_surgical_edit(classification) or not is_regenerate_edit(classification):
-        blocked = await _apply_modifier_edit(
-            state, effective_message, preferences, classification,
-            state.itinerary, image_features, agent_messages,
-        )
-        if blocked is not None:
-            return blocked
-
-    # Modifier was unchanged — log transition
-    logger.info(
-        "[ConversationAgent] Modifier unchanged — trying preference re-ranking"
-    )
-
-    # Branch 3: fallback preference adjustment (only when adjustments exist)
-    if adjustments:
-        acc_add = adjustments.get("accommodation_preferences_add") or []
-        if acc_add or adjustments.get("accommodation_preferences_remove"):
-            _apply_adjustments_to_slots(state, adjustments)
-            surgically_swapped = await _swap_accommodation_surgically(
-                itinerary=state.itinerary,
-                destination_city=state.slots.destination_city or "",
-                acc_add=acc_add,
-            )
-            if surgically_swapped:
-                return _itinerary_response(
-                    state,
-                    surgically_swapped,
-                    image_features,
-                    agent_messages + ["[AccommodationSwap] Updated accommodation — stops preserved"],
-                )
-        else:
-            try:
-                reranked = await asyncio.wait_for(
-                    _rerank_and_replan(
-                        user_id=user_id,
-                        state=state,
-                        adjustments=adjustments,
-                        effective_message=effective_message,
-                        image_features=image_features,
-                    ), timeout=35.0
-                )
-            except asyncio.TimeoutError:
-                logger.warning(
-                    "[RerankReplan] Timeout (35s) for rerank — falling back to modifier agent"
-                )
-                reranked = None
-            if reranked:
-                return _itinerary_response(
-                    state,
-                    reranked["itinerary"],
-                    image_features,
-                    agent_messages + reranked.get("agent_messages", []),
-                    reranked.get("validation"),
-                )
-
-    logger.info(
-        "[ConversationAgent] Preference re-ranking failed or no adjustments"
-    )
-
-    logger.info("[ConversationAgent] Falling back to full pipeline regeneration")
-    return await _fallback_full_regeneration(
-        user_id, state, effective_message, router_result, image_features, token,
-        modifier_applied=False,
-        accommodations_updated=False,
-        agent_messages=agent_messages,
-    )
-
-async def _handle_select_hotel(
-    state: ConversationState,
-    effective_message: str,
-    router_result,
-    image_features: Optional[VisionFeatures],
-) -> dict:
-    """Handle user's hotel selection during HOTEL_SELECTION phase.
-
-    The message interpreter extracts ``selected_hotel_name`` and/or
-    ``selected_hotel_number`` from the user's message.  We match these
-    against ``accommodation_suggestions`` to pick the chosen hotel,
-    then finalize the itinerary and transition to COMPLETED.
-
-    If the user instead requests a change of accommodation type
-    (e.g. "provide resorts"), we intercept it here and re-run
-    hotel selection with the updated preference.
-
-    Pure star-class requests (e.g. "provide 4-star hotels" when hotels
-    are already preferred) are also intercepted and re-run hotel selection
-    with the updated star class without triggering a false type change.
-    """
-    # Check for star class change first
-    # The message interpreter already extracts preferred_hotel_star_class
-    # and merges it into state.slots.  Compare against the extracted value
-    # from this turn to detect star class changes.
-    extracted_star = router_result.extracted.get("preferred_hotel_star_class")
-    current_star = state.slots.preferred_hotel_star_class
-    star_class_changed = (
-        extracted_star is not None
-        and extracted_star != current_star
-    )
-    if star_class_changed:
-        logger.info(
-            "[SelectHotel] Star class change: %d -> %d re-running hotel selection",
-            current_star, extracted_star,
-        )
-        state.slots.preferred_hotel_star_class = extracted_star
-        return await _run_hotel_selection_and_present(
-            state, effective_message, image_features,
-            star_class_change=extracted_star,
-        )
-
-    # Check for accommodation type change
-    acc_type_change, star_class_change = _is_accommodation_type_change(
-        effective_message,
-        current_preferences=state.slots.accommodation_preferences,
-    ) or (None, None)
-    if acc_type_change or star_class_change is not None:
-        logger.info(
-            "[SelectHotel] Accommodation type change '%s' intercepted re-running hotel selection",
-            acc_type_change,
-        )
-        return await _run_hotel_selection_and_present(
-            state, effective_message, image_features,
-            acc_type_change=acc_type_change,
-            star_class_change=star_class_change,
-        )
-
-    extracted = router_result.extracted
-    extracted = router_result.extracted
-    selected_name = extracted.get("selected_hotel_name", "")
-    selected_number = extracted.get("selected_hotel_number")
-
-    hotels = (state.itinerary or {}).get("accommodation_suggestions", [])
-    chosen = None
-
-    if selected_number is not None and 1 <= selected_number <= len(hotels):
-        # User picked by number (e.g. "hotel 2")
-        chosen = hotels[selected_number - 1]
-        logger.info("[SelectHotel] User picked by number %d → %s", selected_number, chosen.get("name", "?"))
-    elif selected_name:
-        # User picked by name — try fuzzy match
-        name_lower = selected_name.lower()
-        for hotel in hotels:
-            h_name = (hotel.get("name") or "").lower()
-            if name_lower in h_name or h_name in name_lower:
-                chosen = hotel
-                logger.info("[SelectHotel] User picked by name '%s' → %s", selected_name, hotel.get("name", "?"))
-                break
-
-    if not chosen:
-        # Fallback: try matching keywords from user's message in hotel names
-        msg_lower = effective_message.lower()
-        for hotel in hotels:
-            h_name = (hotel.get("name") or "").lower()
-            # Check if any word from the hotel name appears in the message
-            name_words = set(h_name.split())
-            msg_words = set(msg_lower.split())
-            overlap = name_words & msg_words
-            if len(overlap) >= 2:
-                chosen = hotel
-                logger.info("[SelectHotel] Fallback keyword match → %s", hotel.get("name", "?"))
-                break
-
-    if not chosen:
-        # Last resort: pick the first hotel
-        chosen = hotels[0] if hotels else None
-        if chosen:
-            logger.info("[SelectHotel] No match found — defaulting to first hotel: %s", chosen.get("name", "?"))
-
-    if chosen:
-        state.itinerary["selected_hotel"] = chosen
-
-    # ── Transition to BOOKING phase — present booking choices ──────────
-    state.transition_to(ConversationPhase.BOOKING)
-
-    # Build a summary of everything that was selected
-    hotel_name = chosen["name"] if chosen else "Selected hotel"
-    flight_info = state.slots.selected_flight_offer
-    flight_line = ""
-    if flight_info:
-        airline = flight_info.get("airline_name", flight_info.get("airline_code", "?"))
-        fnum = flight_info.get("flight_number", "?")
-        price = flight_info.get("total_price", 0)
-        currency = flight_info.get("currency", "")
-        flight_line = f"✈️ **Flight:** {airline} {fnum} — {price} {currency}\n"
-
-    message = (
-        f"✅ **Your trip is all set!**\n\n"
-        f"🏨 **Hotel:** {hotel_name}\n"
-        f"{flight_line}\n"
-        f"📅 **Duration:** {state.slots.duration_days or '?'} days in {state.slots.destination_city or 'your destination'}\n\n"
-        f"Would you like to proceed to payment now?\n\n"
-        f"**1️⃣** 💳 Pay Now — Book everything and pay\n"
-        f"**2️⃣** ⏸ Do it later — I'll book through the app"
-    )
-
-    # Build structured booking data for Flutter
-    booking_data = _build_booking_data(state)
-
-    return {
-        "response_type": "booking",
-        "message": message,
-        "itinerary": state.itinerary,
-        "image_features": image_features,
-        "booking_data": booking_data,
-        "agent_messages": [f"[HotelSelector] User chose: {hotel_name}"],
-    }
-
-async def _fallback_full_regeneration(
-    user_id: str,
-    state: ConversationState,
-    effective_message: str,
-    router_result,
-    image_features: Optional[VisionFeatures],
-    token: Optional[str],
-    modifier_applied: bool,
-    accommodations_updated: bool,
-    agent_messages: list[str] | None = None,
-    show_fallback_note: bool = True,
-) -> dict:
-    state.transition_to(ConversationPhase.PLAN_GENERATION)
-    state.plan_started_at = datetime.now(timezone.utc).isoformat()
-
-    extracted = dict(router_result.extracted)
-    # Merge existing special requests (from slots) with the modification prompt
-    existing = state.slots.special_requests or []
-    if isinstance(existing, str):  # backward compat: old Redis data may be a string
-        existing = [existing]
-    extracted["special_requests"] = list(existing) + [f"Modification: {effective_message}"]
-
-    result = await _handle_plan_trip(user_id, effective_message, extracted, image_features, token, state)
-
-    if agent_messages:
-        result["agent_messages"] = agent_messages + result.get("agent_messages", [])
-
-    if show_fallback_note and not modifier_applied and not accommodations_updated:
-        message = result.get("message", "")
-        fallback_note = (
-            f"\n\n⚠️ Note: I couldn't find a place matching "
-            f"\"{effective_message}\" in the available options. "
-            "The itinerary above reflects the best available alternatives."
-        )
-        result["message"] = message + fallback_note
-
-    if state.slots.accommodation_preferences:
-        result["accommodation_preferences"] = state.slots.accommodation_preferences
-
-    return result
-
-@traced(name="rerank_and_replan", tags=["conversation", "rerank"], metadata={"component": "orchestrator"})
-async def _rerank_and_replan(
-    user_id: str,
-    state: ConversationState,
-    adjustments: dict,
-    effective_message: str,
-    image_features: Optional[VisionFeatures] = None,
-    token: Optional[str] = None,
-) -> dict | None:
-    try:
-        with _track_pipeline_metrics():
-            updated_prefs = _apply_adjustments_to_slots(state, adjustments)
-            profile = dict(_build_profile_from_slots(state.slots, user_id))
-            for key in (
-                "budget_level",
-                "travel_style",
-                "pace",
-                "interests",
-                "food_preferences",
-                "accommodation_preferences",
-            ):
-                if updated_prefs.get(key) is not None:
-                    profile[key] = updated_prefs[key]
-
-            # ── Fuse image features into the profile if available ─────────────
-            vision_agent_msgs: list[str] = []
-            if image_features and image_features.confidence != "low":
-                from ai_engine.graph.state import TripProfile
-                profile_obj = TripProfile(**profile)
-                fused = fuse_image_with_profile(profile_obj, image_features)
-                profile = dict(fused)
-                logger.info(
-                    "[RerankReplan] Fused image features into profile: "
-                    "interests=%s, style=%s, pace=%s, budget=%s",
-                    image_features.interests,
-                    image_features.travel_style,
-                    image_features.pace,
-                    image_features.budget_level,
-                )
-                vision_agent_msgs.append(
-                    f"[VisionFusion] Merged image signals: "
-                    f"interests={image_features.interests}, "
-                    f"style={image_features.travel_style}, "
-                    f"pace={image_features.pace}"
-                )
-
-            rerank_pool = state.filtered_places or state.candidate_places or []
-            rerank_state = {
-                "filtered_places": rerank_pool,
-                "duration_days": state.slots.duration_days or 3,
-                "destination_city": state.slots.destination_city or "",
-                "destination_country": state.slots.destination_country,
-                "profile": profile,
-                "user_message": effective_message,
-                "conversation_context": _build_conversation_context(state),
-                "candidate_places": None,
-                "draft_itinerary": None,
-                "optimized_itinerary": None,
-                "is_valid": None,
-                "validation": None,
-                "error": None,
-                "planning_attempts": 0,
-                "agent_messages": vision_agent_msgs,
-            }
-
-            rerank_state = await score_candidates(rerank_state)
-            if rerank_state.get("error") or not rerank_state.get("candidate_places"):
-                logger.warning("[RerankReplan] Ranking failed: %s", rerank_state.get("error", "no candidates"))
-                return None
-
-            rerank_state = await run_planning_agent(rerank_state)
-            if rerank_state.get("error") or not rerank_state.get("draft_itinerary"):
-                logger.warning("[RerankReplan] Planning failed: %s", rerank_state.get("error", "no draft"))
-                return None
-
-            rerank_state = await optimize_route(rerank_state)
-            # Hotels are NOT selected during re-ranking — they are selected
-            # after the user approves the itinerary to avoid wasting hotel
-            # selections when the user makes multiple modifications.
-            # Try validation with a short timeout so a slow validator
-            # doesn't block the user, but a fast one still catches issues.
-            try:
-                rerank_state = await asyncio.wait_for(
-                    validate_itinerary(rerank_state), timeout=10.0
-                )
-            except asyncio.TimeoutError:
-                logger.warning("[RerankReplan] Validation timed out (10s) — proceeding without it")
-            except Exception as exc:
-                logger.warning("[RerankReplan] Validation error: %s — proceeding without it", exc)
-
-            optimized = rerank_state.get("optimized_itinerary")
-            if not optimized:
-                logger.warning("[RerankReplan] No optimized itinerary after planning")
-                return None
-
-            logger.info("[RerankReplan] Success: %d days, %d total stops, valid=%s",
-                        len(optimized.get("days", [])),
-                        sum(len(d.get("stops", [])) for d in optimized.get("days", [])),
-                        rerank_state.get("is_valid"))
-            return {
-                "itinerary": optimized,
-                "candidate_places": rerank_state.get("candidate_places"),
-                "filtered_places": rerank_pool,
-                "agent_messages": rerank_state.get("agent_messages", []),
-                "validation": rerank_state.get("validation"),
-                "agent_metrics": agent_metrics.get_summary(),
-            }
-
-    except Exception as e:
-        logger.exception("[RerankReplan] Unexpected error: %s", e)
-        return None
-
-@traced(name="plan_trip_pipeline", tags=["conversation", "pipeline"], metadata={"component": "orchestrator"})
-async def _handle_plan_trip(user_id, user_message, extracted, image_features, token=None, state=None):
-    with _track_pipeline_metrics():
-        trip_id = getattr(state, 'trip_id', None) or user_id
-
-        if state and state.slots.is_complete():
-            profile = _build_profile_from_slots(state.slots, trip_id)
-            logger.info("[ChatHandler] Built profile from slots: budget=%s, style=%s, pace=%s",
-                        profile.get('budget_level'), profile.get('travel_style'), profile.get('pace'))
-        elif token:
-            try:
-                profile = await load_trip_profile(trip_id=trip_id, token=token)
-            except Exception as e:
-                logger.warning("[ChatHandler] Failed to load real profile (%s), falling back to mock", e)
-                profile = load_mock_profile(trip_id=trip_id)
-        else:
-            profile = load_mock_profile(trip_id=trip_id)
-
-        if image_features and image_features.confidence != "low":
-            profile = fuse_image_with_profile(profile, image_features)
-
-        s = state.slots if state else None
-
-        # ── Checkpoint: persist PLAN_GENERATION phase before pipeline starts ──
-        #    Save the state to Redis so that if the server crashes during the
-        #    long-running trip_graph.ainvoke() call, the plan_started_at and
-        #    PLAN_GENERATION phase are not lost.  On reconnect, the timeout
-        #    detection in _process_message_inner can reset SLOT_FILLING and
-        #    inform the user, instead of rolling back to an older state.
-        try:
-            _checkpoint_mgr = await get_session_manager()
-            if _checkpoint_mgr.is_connected:
-                await _checkpoint_mgr.save(state)
-        except Exception as _checkpoint_err:
-            logger.warning(
-                "[ConversationAgent] Failed to save pipeline checkpoint (non-fatal): %s",
-                _checkpoint_err,
-            )
-
-        # Trip context is NOT appended to the user_message here because the
-        # graph pipeline already receives `profile` (all preference data) and
-        # `conversation_context` (conversation history).  Duplicating it in
-        # user_message would send the same data 3×, wasting ~300 tokens.
-        initial_state = {
-            "user_id": user_id,
-            "user_message": user_message,
-            "profile": profile,
-            "token": token,
-            "trip_id": trip_id,
-            "filtered_places": None,
-            "candidate_places": None,
-            "draft_itinerary": None,
-            "optimized_itinerary": None,
-            "is_valid": None,
-            "validation": None,
-            "planning_attempts": 0,
-            "next_agent": None,
-            "error": None,
-            "intent_type": "plan_trip",
-            "progress_queue_key": state.session_id if state else None,
-            "destination_city": (s.destination_city if s else None) or extracted.get("destination_city"),
-            "destination_country": (s.destination_country if s else None) or extracted.get("destination_country"),
-            "duration_days": (s.duration_days if s else None) or extracted.get("duration_days"),
-            "travel_dates": (s.travel_dates if s else None) or extracted.get("travel_dates"),
-            "special_requests": (s.special_requests if s else None) or extracted.get("special_requests"),
-            "group_size": (s.group_size if s else None) or extracted.get("group_size"),
-            "traveler_group_type": (s.traveler_group_type if s else None) or extracted.get("traveler_group_type"),
-            "missing_fields": extracted.get("missing_fields", []),
-            "agent_messages": [],
-        }
-
-        conv_context = _build_conversation_context(state) if state else None
-        if conv_context:
-            initial_state["conversation_context"] = conv_context
-
-        result_state = await trip_graph.ainvoke(initial_state)
-        optimized = result_state.get("optimized_itinerary")
-        pipeline_error = result_state.get("error")
-        is_valid = result_state.get("is_valid")
-
-        if optimized and is_valid:
-            message = _format_itinerary(optimized)
-        elif pipeline_error:
-            message = f"I ran into an issue generating your itinerary: {pipeline_error}. Please try again."
-        elif optimized:
-            message = "The itinerary didn't pass quality checks. I'm generating a new version — one moment please."
-        else:
-            message = "I wasn't able to generate a complete itinerary. Please try again."
-
-        candidate_places = result_state.get("candidate_places") or result_state.get("filtered_places")
-        filtered_places = result_state.get("filtered_places")
-
-        if state and optimized:
-            state.set_itinerary(
-                optimized,
-                candidate_places=candidate_places,
-                filtered_places=filtered_places,
-            )
-        elif state:
-            state.transition_to(ConversationPhase.SLOT_FILLING)
-            state.plan_started_at = None
-
-        profile_dict = None
-        if state and state.slots.is_complete():
-            p = _build_profile_from_slots(state.slots, trip_id)
-            profile_dict = dict(p)
-
-        # Build human-readable explanation from pipeline outputs
-        validation_data = result_state.get("validation")
-        explanation = format_full_explanation(
-            itinerary=optimized,
-            validation=validation_data,
-            metrics=validation_data.get("metrics") if validation_data else None,
-            profile=result_state.get("profile"),
-            agent_messages=result_state.get("agent_messages", []),
-        )
-
-        # Log and attach agent performance metrics
-        agent_metrics_summary = agent_metrics.get_summary()
-
-        return {
-            "response_type": "itinerary" if optimized else "clarification",
-            "message": message,
-            "itinerary": optimized,
-            "profile": profile_dict,
-            "image_features": image_features,
-            "agent_messages": result_state.get("agent_messages", []),
-            "validation": validation_data,
-            "explanation": explanation,
-            "agent_metrics": agent_metrics_summary,
-            "pool_state": state.get_pool_state() if state else None,
-    
-        "ui": {"actions": ["replace_itinerary_card"]},    }

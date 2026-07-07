@@ -10,7 +10,7 @@ The backend is a **FastAPI** application that powers:
 - 🔐 **Authentication** via Firebase (email/password + Google OAuth)
 - 🧬 **AI-powered itinerary generation** via a 6-stage LangGraph pipeline
 - 💬 **Real-time chat** via WebSocket with structured streaming protocol
-- ✈️ **Flight booking** via Amadeus API
+- ✈️ **Flight booking** via Duffel API
 - 🏨 **Hotel selection** from a curated database
 - 💳 **Stripe payment** processing (sandbox mode)
 - 📍 **Place discovery** with semantic search via embeddings
@@ -39,7 +39,7 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 | `ai_engine/` | LangGraph AI pipeline — agents, graph, conversation, LLM config, vision |
 | `app/api/v1/routes/` | 14 FastAPI route handlers |
 | `app/core/` | Config, database engine, Firebase security, dependencies |
-| `app/external/` | Provider clients for Amadeus, OSRM, and LLM services |
+| `app/external/` | Provider clients for Duffel, OSRM, and LLM services |
 | `app/services/` | Business logic — bookings, flights, chat, places, images |
 | `app/models/` | SQLAlchemy ORM models (10+ tables) |
 | `app/schemas/` | Pydantic request/response models |

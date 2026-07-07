@@ -4,7 +4,7 @@ import '../../../../app/app_theme.dart';
 import '../../../../core/theme/design_tokens.dart';
 import '../../data/models/booking_data.dart';
 
-/// Displays a booking confirmation card after the user selects a hotel
+/// Displays a booking summary after the user selects a hotel
 /// (and optionally a flight). Shows trip summary, pricing, and action
 /// buttons to proceed to payment or book later.
 ///
@@ -89,7 +89,11 @@ class BookingCard extends StatelessWidget {
                 borderRadius: BorderRadius.circular(RadiusTokens.xl),
                 border: Border.all(color: tm.sapphire.withValues(alpha: 0.3), width: 0.5),
               ),
-              child: Icon(Icons.check_circle_rounded, color: tm.sapphireLight, size: 22),
+              child: Icon(
+                isConfirmed ? Icons.check_circle_rounded : Icons.receipt_long_rounded,
+                color: tm.sapphireLight,
+                size: 22,
+              ),
             ),
             const SizedBox(width: Spacing.xl2),
             Expanded(
@@ -97,7 +101,7 @@ class BookingCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    isConfirmed ? 'Booking Confirmed!' : 'Trip Confirmed!',
+                    isConfirmed ? 'Booking Confirmed!' : 'Booking Summary',
                     style: GoogleFonts.inter(
                       fontSize: 18,
                       fontWeight: FontWeight.w700,

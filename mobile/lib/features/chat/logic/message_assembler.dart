@@ -53,6 +53,7 @@ class MessageAssembler {
 
       // ── Events that don't produce visible segment changes ────────
       ProgressEvent() => null, // handled separately by the cubit
+      SessionEvent() => null, // session metadata is handled by the cubit
       RefreshEvent() => null,  // cubit handles bumping
       TripCreatedEvent() => null, // cubit handles
       TripApprovedEvent() => null, // cubit handles

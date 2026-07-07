@@ -4,6 +4,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:latlong2/latlong.dart' as latlong;
+
 import '../../../../app/app_theme.dart';
 import '../../../../core/theme/design_tokens.dart';
 import '../../../../core/widgets/expandable_recommendation.dart';
@@ -18,7 +19,6 @@ import '../../data/models/trip_detail_model.dart';
 import '../../data/models/trip_profile_data.dart';
 import '../../logic/trip_detail_cubit.dart';
 import '../../logic/trip_detail_state.dart';
-
 
 class TripDetailScreen extends StatefulWidget {
   final String tripId;
@@ -41,7 +41,9 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
   @override
   Widget build(BuildContext context) {
     return BlocProvider(
-      create: (_) => TripDetailCubit(locator<ApiServices>())..fetchTripDetail(widget.tripId),
+      create: (_) =>
+          TripDetailCubit(locator<ApiServices>())
+            ..fetchTripDetail(widget.tripId),
       child: Scaffold(
         backgroundColor: tm.brandWhite,
         body: BlocBuilder<TripDetailCubit, TripDetailState>(
@@ -53,9 +55,12 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
               ),
               error: (message) => TMErrorState(
                 message: message,
-                onRetry: () => context.read<TripDetailCubit>().fetchTripDetail(widget.tripId),
+                onRetry: () => context.read<TripDetailCubit>().fetchTripDetail(
+                  widget.tripId,
+                ),
               ),
-              loaded: (trip, profile, bookings) => _buildContent(context, trip, profile, bookings),
+              loaded: (trip, profile, bookings) =>
+                  _buildContent(context, trip, profile, bookings),
             );
           },
         ),
@@ -63,9 +68,12 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
     );
   }
 
-
-
-  Widget _buildContent(BuildContext context, TripDetailModel trip, TripProfileData? profile, List<BookingResponse> bookings) {
+  Widget _buildContent(
+    BuildContext context,
+    TripDetailModel trip,
+    TripProfileData? profile,
+    List<BookingResponse> bookings,
+  ) {
     return Column(
       children: [
         // ── Header ─────────────────────────────────────
@@ -122,7 +130,11 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                 borderRadius: BorderRadius.circular(RadiusTokens.lg),
                 border: Border.all(color: tm.borderLight),
               ),
-              child: Icon(Icons.arrow_back_rounded, color: tm.textPrimary, size: 18),
+              child: Icon(
+                Icons.arrow_back_rounded,
+                color: tm.textPrimary,
+                size: 18,
+              ),
             ),
             onPressed: () => Navigator.pop(context),
           ),
@@ -144,11 +156,18 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                 ),
                 Row(
                   children: [
-                    Icon(Icons.location_on_outlined, size: 12, color: tm.sapphire),
+                    Icon(
+                      Icons.location_on_outlined,
+                      size: 12,
+                      color: tm.sapphire,
+                    ),
                     const SizedBox(width: Spacing.xxs),
                     Text(
                       trip.destination,
-                      style: GoogleFonts.inter(fontSize: 12, color: tm.textSecondary),
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        color: tm.textSecondary,
+                      ),
                     ),
                   ],
                 ),
@@ -167,7 +186,11 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                   color: tm.sapphire.withValues(alpha: 0.08),
                   borderRadius: BorderRadius.circular(RadiusTokens.lg),
                 ),
-                child: Icon(Icons.chat_bubble_outline, color: tm.deepRoyalBlue, size: 18),
+                child: Icon(
+                  Icons.chat_bubble_outline,
+                  color: tm.deepRoyalBlue,
+                  size: 18,
+                ),
               ),
             ),
           ),
@@ -185,7 +208,11 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                     color: tm.warning.withValues(alpha: 0.08),
                     borderRadius: BorderRadius.circular(RadiusTokens.lg),
                   ),
-                  child: Icon(Icons.cancel_outlined, color: tm.warning, size: 18),
+                  child: Icon(
+                    Icons.cancel_outlined,
+                    color: tm.warning,
+                    size: 18,
+                  ),
                 ),
               ),
             )
@@ -216,67 +243,86 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
     return Hero(
       tag: 'booking-summary-${widget.tripId}',
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(Spacing.xl3, Spacing.xs, Spacing.xl3, Spacing.md),
-      child: Container(
-        padding: const EdgeInsets.all(Spacing.xl2),
-        decoration: BoxDecoration(
-          color: tm.brandWhite,
-          borderRadius: BorderRadius.circular(RadiusTokens.xl3),
-          border: Border.all(color: tm.borderLight),
-          boxShadow: [
-            BoxShadow(
-              color: tm.deepNavy.withValues(alpha: 0.04),
-              blurRadius: 10,
-              offset: const Offset(0, 2),
-            ),
-          ],
+        padding: const EdgeInsets.fromLTRB(
+          Spacing.xl3,
+          Spacing.xs,
+          Spacing.xl3,
+          Spacing.md,
         ),
-        child: Column(
-          children: [
-            // First row: dates & duration + sapphire-accented status
-            Row(
-              children: [
-                _headerInfoChip(
-                  Icons.calendar_today_outlined,
-                  trip.durationDays > 0
-                      ? '${trip.durationDays} day${trip.durationDays > 1 ? 's' : ''}'
-                      : 'Flexible',
+        child: Container(
+          padding: const EdgeInsets.all(Spacing.xl2),
+          decoration: BoxDecoration(
+            color: tm.brandWhite,
+            borderRadius: BorderRadius.circular(RadiusTokens.xl3),
+            border: Border.all(color: tm.borderLight),
+            boxShadow: [
+              BoxShadow(
+                color: tm.deepNavy.withValues(alpha: 0.04),
+                blurRadius: 10,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Column(
+            children: [
+              // First row: dates & duration + sapphire-accented status
+              Row(
+                children: [
+                  _headerInfoChip(
+                    Icons.calendar_today_outlined,
+                    trip.durationDays > 0
+                        ? '${trip.durationDays} day${trip.durationDays > 1 ? 's' : ''}'
+                        : 'Flexible',
+                  ),
+                  const Spacer(),
+                  TMStatusBadge(label: _statusLabel(trip.status)),
+                ],
+              ),
+
+              if (trip.startDate != null || trip.endDate != null) ...[
+                const SizedBox(height: Spacing.xs),
+                Row(
+                  children: [
+                    Icon(
+                      Icons.date_range_outlined,
+                      size: 14,
+                      color: tm.sapphireLight,
+                    ),
+                    const SizedBox(width: Spacing.sm),
+                    Text(
+                      _formatDateRange(trip),
+                      style: GoogleFonts.inter(
+                        fontSize: 13,
+                        color: tm.textSecondary,
+                      ),
+                    ),
+                  ],
                 ),
-                const Spacer(),
-                TMStatusBadge(label: _statusLabel(trip.status)),
               ],
-            ),
 
-            if (trip.startDate != null || trip.endDate != null) ...[
-              const SizedBox(height: Spacing.xs),
-              Row(
-                children: [
-                  Icon(Icons.date_range_outlined, size: 14, color: tm.sapphireLight),
-                  const SizedBox(width: Spacing.sm),
-                  Text(
-                    _formatDateRange(trip),
-                    style: GoogleFonts.inter(fontSize: 13, color: tm.textSecondary),
-                  ),
-                ],
-              ),
+              if (trip.numberOfTravelers > 1) ...[
+                const SizedBox(height: Spacing.xs),
+                Row(
+                  children: [
+                    Icon(
+                      Icons.people_outline,
+                      size: 14,
+                      color: tm.sapphireLight,
+                    ),
+                    const SizedBox(width: Spacing.sm),
+                    Text(
+                      '${trip.numberOfTravelers} travelers',
+                      style: GoogleFonts.inter(
+                        fontSize: 13,
+                        color: tm.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ],
-
-            if (trip.numberOfTravelers > 1) ...[
-              const SizedBox(height: Spacing.xs),
-              Row(
-                children: [
-                  Icon(Icons.people_outline, size: 14, color: tm.sapphireLight),
-                  const SizedBox(width: Spacing.sm),
-                  Text(
-                    '${trip.numberOfTravelers} travelers',
-                    style: GoogleFonts.inter(fontSize: 13, color: tm.textSecondary),
-                  ),
-                ],
-              ),
-            ],
-          ],
+          ),
         ),
-      ),
       ),
     );
   }
@@ -307,14 +353,19 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
         return status
             .replaceAll('_', ' ')
             .split(' ')
-            .map((w) => w.isEmpty ? '' : '${w[0].toUpperCase()}${w.substring(1)}')
+            .map(
+              (w) => w.isEmpty ? '' : '${w[0].toUpperCase()}${w.substring(1)}',
+            )
             .join(' ');
     }
   }
 
   Widget _headerInfoChip(IconData icon, String label) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: Spacing.lg, vertical: Spacing.sm),
+      padding: const EdgeInsets.symmetric(
+        horizontal: Spacing.lg,
+        vertical: Spacing.sm,
+      ),
       decoration: BoxDecoration(
         color: tm.brandWhite,
         borderRadius: BorderRadius.circular(RadiusTokens.lg),
@@ -327,7 +378,11 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
           const SizedBox(width: Spacing.sm),
           Text(
             label,
-            style: GoogleFonts.inter(fontSize: 12, fontWeight: FontWeight.w600, color: tm.textPrimary),
+            style: GoogleFonts.inter(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: tm.textPrimary,
+            ),
           ),
         ],
       ),
@@ -339,11 +394,20 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
       final start = trip.startDate != null
           ? DateTime.parse(trip.startDate!)
           : null;
-      final end =
-          trip.endDate != null ? DateTime.parse(trip.endDate!) : null;
+      final end = trip.endDate != null ? DateTime.parse(trip.endDate!) : null;
       final months = [
-        'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-        'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+        'Jan',
+        'Feb',
+        'Mar',
+        'Apr',
+        'May',
+        'Jun',
+        'Jul',
+        'Aug',
+        'Sep',
+        'Oct',
+        'Nov',
+        'Dec',
       ];
       if (start != null && end != null) {
         if (start.month == end.month && start.year == end.year) {
@@ -367,56 +431,66 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
 
     if (profile != null) {
       if (profile.budgetLevel != null) {
-        chips.add(_prefChip(
-          Icons.monetization_on_outlined,
-          _capitalize(profile.budgetLevel!),
-          tm.sapphire,
-        ));
+        chips.add(
+          _prefChip(
+            Icons.monetization_on_outlined,
+            _capitalize(profile.budgetLevel!),
+            tm.sapphire,
+          ),
+        );
       }
 
       if (profile.travelStyle != null) {
-        chips.add(_prefChip(
-          Icons.map_outlined,
-          _capitalize(profile.travelStyle!),
-          tm.sapphire,
-        ));
+        chips.add(
+          _prefChip(
+            Icons.map_outlined,
+            _capitalize(profile.travelStyle!),
+            tm.sapphire,
+          ),
+        );
       }
 
       if (profile.pace != null) {
-        chips.add(_prefChip(
-          Icons.speed_outlined,
-          _capitalize(profile.pace!),
-          tm.sapphire,
-        ));
+        chips.add(
+          _prefChip(
+            Icons.speed_outlined,
+            _capitalize(profile.pace!),
+            tm.sapphire,
+          ),
+        );
       }
 
       if (profile.interests != null && profile.interests!.isNotEmpty) {
         for (final interest in profile.interests!) {
-          chips.add(_prefChip(
-            Icons.favorite_outline,
-            _capitalize(interest),
-            tm.sapphire,
-          ));
+          chips.add(
+            _prefChip(
+              Icons.favorite_outline,
+              _capitalize(interest),
+              tm.sapphire,
+            ),
+          );
         }
       }
 
-      if (profile.foodPreferences != null && profile.foodPreferences!.isNotEmpty) {
+      if (profile.foodPreferences != null &&
+          profile.foodPreferences!.isNotEmpty) {
         for (final food in profile.foodPreferences!) {
-          chips.add(_prefChip(
-            Icons.restaurant_outlined,
-            _capitalize(food),
-            tm.sapphire,
-          ));
+          chips.add(
+            _prefChip(
+              Icons.restaurant_outlined,
+              _capitalize(food),
+              tm.sapphire,
+            ),
+          );
         }
       }
 
-      if (profile.accommodationPreferences != null && profile.accommodationPreferences!.isNotEmpty) {
+      if (profile.accommodationPreferences != null &&
+          profile.accommodationPreferences!.isNotEmpty) {
         for (final acc in profile.accommodationPreferences!) {
-          chips.add(_prefChip(
-            Icons.bed_outlined,
-            _capitalize(acc),
-            tm.sapphire,
-          ));
+          chips.add(
+            _prefChip(Icons.bed_outlined, _capitalize(acc), tm.sapphire),
+          );
         }
       }
     }
@@ -424,7 +498,13 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
     final bool hasChips = chips.isNotEmpty;
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(Spacing.xl3, 0, Spacing.xl3, Spacing.md),        child: Container(
+      padding: const EdgeInsets.fromLTRB(
+        Spacing.xl3,
+        0,
+        Spacing.xl3,
+        Spacing.md,
+      ),
+      child: Container(
         width: double.infinity,
         padding: const EdgeInsets.all(Spacing.xl2),
         decoration: BoxDecoration(
@@ -454,7 +534,11 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                     ),
                     borderRadius: BorderRadius.circular(RadiusTokens.md),
                   ),
-                  child: Icon(Icons.tune_outlined, size: 14, color: tm.sapphireLight),
+                  child: Icon(
+                    Icons.tune_outlined,
+                    size: 14,
+                    color: tm.sapphireLight,
+                  ),
                 ),
                 const SizedBox(width: Spacing.lg),
                 Text(
@@ -477,7 +561,11 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                   )
                 : Row(
                     children: [
-                      Icon(Icons.info_outline, size: 14, color: tm.textTertiary),
+                      Icon(
+                        Icons.info_outline,
+                        size: 14,
+                        color: tm.textTertiary,
+                      ),
                       const SizedBox(width: Spacing.md),
                       Text(
                         profile == null
@@ -500,7 +588,10 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
   Widget _prefChip(IconData icon, String label, Color color) {
     final adjustedColor = color;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: Spacing.lg, vertical: Spacing.sm),
+      padding: const EdgeInsets.symmetric(
+        horizontal: Spacing.lg,
+        vertical: Spacing.sm,
+      ),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(RadiusTokens.lg),
@@ -538,11 +629,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
       subtitle: 'Start a chat with TourMate to plan this trip',
       actionLabel: 'Chat with TourMate',
       onAction: () {
-        Navigator.pushNamedAndRemoveUntil(
-          context,
-          '/home',
-          (route) => false,
-        );
+        Navigator.pushNamedAndRemoveUntil(context, '/home', (route) => false);
       },
     );
   }
@@ -569,8 +656,15 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
           ),
           labelColor: tm.sapphireLight,
           unselectedLabelColor: tm.textSecondary,
-          labelStyle: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w600, letterSpacing: -0.2),
-          unselectedLabelStyle: GoogleFonts.inter(fontSize: 14, fontWeight: FontWeight.w500),
+          labelStyle: GoogleFonts.inter(
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+            letterSpacing: -0.2,
+          ),
+          unselectedLabelStyle: GoogleFonts.inter(
+            fontSize: 14,
+            fontWeight: FontWeight.w500,
+          ),
           indicatorSize: TabBarIndicatorSize.tab,
           dividerColor: Colors.transparent,
           padding: const EdgeInsets.all(Spacing.xs),
@@ -614,7 +708,10 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
     );
   }
 
-  Widget _buildTabContent(TripDetailModel trip, List<BookingResponse> bookings) {
+  Widget _buildTabContent(
+    TripDetailModel trip,
+    List<BookingResponse> bookings,
+  ) {
     return TabBarView(
       physics: const BouncingScrollPhysics(),
       children: [
@@ -663,17 +760,29 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                 shape: BoxShape.circle,
                 border: Border.all(color: tm.sapphire.withValues(alpha: 0.12)),
               ),
-              child: Icon(Icons.receipt_long_outlined, size: 36, color: tm.sapphire.withValues(alpha: 0.6)),
+              child: Icon(
+                Icons.receipt_long_outlined,
+                size: 36,
+                color: tm.sapphire.withValues(alpha: 0.6),
+              ),
             ),
             const SizedBox(height: Spacing.xl4),
             Text(
               'No bookings yet',
-              style: GoogleFonts.inter(fontSize: 18, fontWeight: FontWeight.w700, color: tm.textPrimary),
+              style: GoogleFonts.inter(
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+                color: tm.textPrimary,
+              ),
             ),
             const SizedBox(height: Spacing.md),
             Text(
               'Bookings will appear here once you\'ve confirmed\nhotel, flight, or other arrangements.',
-              style: GoogleFonts.inter(fontSize: 13, color: tm.textTertiary, height: 1.4),
+              style: GoogleFonts.inter(
+                fontSize: 13,
+                color: tm.textTertiary,
+                height: 1.4,
+              ),
               textAlign: TextAlign.center,
             ),
           ],
@@ -682,8 +791,12 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
     }
 
     // Separate bookings by type
-    final flightBookings = bookings.where((b) => b.bookingType == 'flight').toList();
-    final hotelBookings = bookings.where((b) => b.bookingType == 'hotel').toList();
+    final flightBookings = bookings
+        .where((b) => b.bookingType == 'flight')
+        .toList();
+    final hotelBookings = bookings
+        .where((b) => b.bookingType == 'hotel')
+        .toList();
 
     return ListView(
       padding: const EdgeInsets.all(Spacing.xl3),
@@ -821,11 +934,16 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                     ),
                   ),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: Spacing.lg, vertical: Spacing.xxs),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: Spacing.lg,
+                      vertical: Spacing.xxs,
+                    ),
                     decoration: BoxDecoration(
                       color: statusColor.withValues(alpha: 0.1),
                       borderRadius: BorderRadius.circular(RadiusTokens.lg),
-                      border: Border.all(color: statusColor.withValues(alpha: 0.3)),
+                      border: Border.all(
+                        color: statusColor.withValues(alpha: 0.3),
+                      ),
                     ),
                     child: Text(
                       _capitalizeStatus(booking.status),
@@ -845,7 +963,11 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
 
               // Details rows
               if (booking.confirmationNumber != null) ...[
-                _buildDetailRow(Icons.confirmation_number_outlined, 'Confirmation', booking.confirmationNumber!),
+                _buildDetailRow(
+                  Icons.confirmation_number_outlined,
+                  'Confirmation',
+                  booking.confirmationNumber!,
+                ),
                 const SizedBox(height: Spacing.sm),
               ],
 
@@ -877,7 +999,11 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
               ],
 
               if (booking.bookingDate != null) ...[
-                _buildDetailRow(Icons.date_range_outlined, 'Booked on', _formatBookingDate(booking.bookingDate!)),
+                _buildDetailRow(
+                  Icons.date_range_outlined,
+                  'Booked on',
+                  _formatBookingDate(booking.bookingDate!),
+                ),
                 const SizedBox(height: Spacing.sm),
               ],
 
@@ -885,7 +1011,9 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                 _buildDetailRow(
                   Icons.payment_outlined,
                   'Payment',
-                  booking.payment!.status == 'completed' ? 'Paid' : booking.payment!.status,
+                  booking.payment!.status == 'completed'
+                      ? 'Paid'
+                      : booking.payment!.status,
                 ),
               ],
 
@@ -905,10 +1033,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                         ),
                         decoration: BoxDecoration(
                           gradient: const LinearGradient(
-                            colors: [
-                              Color(0xFF0F172A),
-                              Color(0xFF1E3A8A),
-                            ],
+                            colors: [Color(0xFF0F172A), Color(0xFF1E3A8A)],
                             begin: Alignment.centerLeft,
                             end: Alignment.centerRight,
                           ),
@@ -984,7 +1109,10 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
   }
 
   String _capitalizeStatus(String status) {
-    return status.split('_').map((w) => w.isEmpty ? '' : '${w[0].toUpperCase()}${w.substring(1)}').join(' ');
+    return status
+        .split('_')
+        .map((w) => w.isEmpty ? '' : '${w[0].toUpperCase()}${w.substring(1)}')
+        .join(' ');
   }
 
   String _capitalizeProvider(String provider) {
@@ -995,15 +1123,36 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
         return 'Airbnb';
       case 'amadeus':
         return 'Amadeus';
+      case 'duffel':
+        return 'Duffel';
       default:
-        return provider.replaceAll('_', ' ').split(' ').map((w) => w.isEmpty ? '' : '${w[0].toUpperCase()}${w.substring(1)}').join(' ');
+        return provider
+            .replaceAll('_', ' ')
+            .split(' ')
+            .map(
+              (w) => w.isEmpty ? '' : '${w[0].toUpperCase()}${w.substring(1)}',
+            )
+            .join(' ');
     }
   }
 
   String _formatBookingDate(String dateStr) {
     try {
       final dt = DateTime.parse(dateStr);
-      final months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      final months = [
+        'Jan',
+        'Feb',
+        'Mar',
+        'Apr',
+        'May',
+        'Jun',
+        'Jul',
+        'Aug',
+        'Sep',
+        'Oct',
+        'Nov',
+        'Dec',
+      ];
       final hour = dt.hour > 12 ? dt.hour - 12 : (dt.hour == 0 ? 12 : dt.hour);
       final amPm = dt.hour >= 12 ? 'PM' : 'AM';
       return '${months[dt.month - 1]} ${dt.day}, ${dt.year} · $hour:${dt.minute.toString().padLeft(2, '0')} $amPm';
@@ -1041,10 +1190,8 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
     }
 
     // Calculate center point
-    final avgLat =
-        stops.fold(0.0, (s, st) => s + st.lat!) / stops.length;
-    final avgLon =
-        stops.fold(0.0, (s, st) => s + st.lon!) / stops.length;
+    final avgLat = stops.fold(0.0, (s, st) => s + st.lat!) / stops.length;
+    final avgLon = stops.fold(0.0, (s, st) => s + st.lon!) / stops.length;
     final center = latlong.LatLng(avgLat, avgLon);
 
     return Column(
@@ -1105,7 +1252,11 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
         Container(
           height: 100,
           width: double.infinity,
-          padding: const EdgeInsets.only(left: Spacing.xl3, right: Spacing.xl3, top: Spacing.sm),
+          padding: const EdgeInsets.only(
+            left: Spacing.xl3,
+            right: Spacing.xl3,
+            top: Spacing.sm,
+          ),
           child: ListView.builder(
             scrollDirection: Axis.horizontal,
             itemCount: stops.length,
@@ -1123,16 +1274,20 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                     color: isSelected ? tm.deepNavy : tm.brandWhite,
                     borderRadius: BorderRadius.circular(RadiusTokens.md),
                     border: Border.all(
-                      color: isSelected ? tm.sapphire.withValues(alpha: 0.5) : tm.borderLight,
+                      color: isSelected
+                          ? tm.sapphire.withValues(alpha: 0.5)
+                          : tm.borderLight,
                       width: isSelected ? 1.5 : 1,
                     ),
-                    boxShadow: isSelected ? [
-                      BoxShadow(
-                        color: tm.sapphire.withValues(alpha: 0.15),
-                        blurRadius: 8,
-                        offset: const Offset(0, 2),
-                      ),
-                    ] : [],
+                    boxShadow: isSelected
+                        ? [
+                            BoxShadow(
+                              color: tm.sapphire.withValues(alpha: 0.15),
+                              blurRadius: 8,
+                              offset: const Offset(0, 2),
+                            ),
+                          ]
+                        : [],
                   ),
                   child: Row(
                     children: [
@@ -1144,7 +1299,10 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                           gradient: LinearGradient(
                             colors: isSelected
                                 ? [tm.sapphireLight, tm.sapphire]
-                                : [const Color(0xFF0A0A0A), const Color(0xFF1A1A1A)],
+                                : [
+                                    const Color(0xFF0A0A0A),
+                                    const Color(0xFF1A1A1A),
+                                  ],
                             begin: Alignment.topLeft,
                             end: Alignment.bottomRight,
                           ),
@@ -1171,7 +1329,9 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                               style: GoogleFonts.inter(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w600,
-                                color: isSelected ? tm.brandWhite : tm.textPrimary,
+                                color: isSelected
+                                    ? tm.brandWhite
+                                    : tm.textPrimary,
                                 letterSpacing: -0.1,
                               ),
                               maxLines: 1,
@@ -1183,7 +1343,9 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                                 _categoryLabel(stop.category!),
                                 style: GoogleFonts.inter(
                                   fontSize: 10,
-                                  color: isSelected ? tm.sapphireLight : tm.textTertiary,
+                                  color: isSelected
+                                      ? tm.sapphireLight
+                                      : tm.textTertiary,
                                 ),
                               ),
                             ],
@@ -1212,7 +1374,8 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
       child: GestureDetector(
         onTap: () {
           if (stop.placeId != null && stop.placeId!.isNotEmpty) {
-            Navigator.of(context).pushNamed('/place-detail', arguments: stop.placeId);
+            Navigator.of(context)
+                .pushNamed('/place-detail', arguments: stop.placeId);
           }
         },
         child: AnimatedOpacity(
@@ -1245,7 +1408,10 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                       end: Alignment.bottomRight,
                     ),
                     shape: BoxShape.circle,
-                    border: Border.all(color: tm.sapphire.withValues(alpha: 0.4), width: 1.5),
+                    border: Border.all(
+                      color: tm.sapphire.withValues(alpha: 0.4),
+                      width: 1.5,
+                    ),
                     boxShadow: [
                       BoxShadow(
                         color: tm.sapphire.withValues(alpha: 0.2),
@@ -1286,16 +1452,27 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                       Row(
                         children: [
                           if (stop.category != null) ...[
-                            Icon(Icons.explore_outlined, size: 11, color: tm.sapphireLight),
+                            Icon(
+                              Icons.explore_outlined,
+                              size: 11,
+                              color: tm.sapphireLight,
+                            ),
                             const SizedBox(width: Spacing.xxs),
                             Text(
                               _categoryLabel(stop.category!),
-                              style: GoogleFonts.inter(fontSize: 11, color: tm.textTertiary),
+                              style: GoogleFonts.inter(
+                                fontSize: 11,
+                                color: tm.textTertiary,
+                              ),
                             ),
                             const SizedBox(width: Spacing.md),
                           ],
                           if (stop.rating != null) ...[
-                            Icon(Icons.star_rounded, size: 12, color: tm.sapphire),
+                            Icon(
+                              Icons.star_rounded,
+                              size: 12,
+                              color: tm.sapphire,
+                            ),
                             const SizedBox(width: Spacing.xxs),
                             Text(
                               stop.rating!.toStringAsFixed(1),
@@ -1306,13 +1483,21 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                               ),
                             ),
                           ],
-                          if (stop.durationMinutes != null && stop.durationMinutes! > 0) ...[
+                          if (stop.durationMinutes != null &&
+                              stop.durationMinutes! > 0) ...[
                             const SizedBox(width: Spacing.md),
-                            Icon(Icons.timer_outlined, size: 11, color: tm.textTertiary),
+                            Icon(
+                              Icons.timer_outlined,
+                              size: 11,
+                              color: tm.textTertiary,
+                            ),
                             const SizedBox(width: Spacing.xxs),
                             Text(
                               '${stop.durationMinutes} min',
-                              style: GoogleFonts.inter(fontSize: 11, color: tm.textTertiary),
+                              style: GoogleFonts.inter(
+                                fontSize: 11,
+                                color: tm.textTertiary,
+                              ),
                             ),
                           ],
                         ],
@@ -1327,7 +1512,11 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
                     color: tm.sapphire.withValues(alpha: 0.08),
                     borderRadius: BorderRadius.circular(RadiusTokens.md),
                   ),
-                  child: Icon(Icons.chevron_right_rounded, size: 18, color: tm.deepRoyalBlue),
+                  child: Icon(
+                    Icons.chevron_right_rounded,
+                    size: 18,
+                    color: tm.deepRoyalBlue,
+                  ),
                 ),
               ],
             ),
@@ -1362,6 +1551,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
       }
     });
   }
+
   /// Navigate to the chat screen connected to this trip.
   /// Pushes a new ChatScreen directly so the trip_id is always passed
   /// correctly, regardless of route argument forwarding.
@@ -1371,9 +1561,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
     final cubit = context.read<TripDetailCubit>();
     await Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (_) => ChatScreen(initialTripId: trip.tripId),
-      ),
+      MaterialPageRoute(builder: (_) => ChatScreen(initialTripId: trip.tripId)),
     );
     // Refresh data when coming back — bookings may have been created
     // or trip status may have changed (e.g. Book Later / Pay Now).
@@ -1428,10 +1616,14 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
               borderRadius: BorderRadius.circular(RadiusTokens.xl2),
             ),
             margin: const EdgeInsets.fromLTRB(
-              Spacing.xl3, 0, Spacing.xl3, Spacing.xl5,
+              Spacing.xl3,
+              0,
+              Spacing.xl3,
+              Spacing.xl5,
             ),
             padding: const EdgeInsets.symmetric(
-              horizontal: Spacing.xl3, vertical: Spacing.xl2,
+              horizontal: Spacing.xl3,
+              vertical: Spacing.xl2,
             ),
             duration: const Duration(seconds: 4),
           ),
@@ -1444,9 +1636,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
     try {
       await dio.post(
         '/api/v1/bookings/$bookingId/confirm-after-payment',
-        data: {
-          'stripe_payment_intent_id': result.stripePaymentIntentId,
-        },
+        data: {'stripe_payment_intent_id': result.stripePaymentIntentId},
       );
     } catch (e) {
       if (mounted) {
@@ -1466,7 +1656,10 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
   }
 
   /// Show premium confirmation dialog before deleting the trip.
-  Future<void> _confirmDelete(BuildContext context, TripDetailModel trip) async {
+  Future<void> _confirmDelete(
+    BuildContext context,
+    TripDetailModel trip,
+  ) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1474,9 +1667,24 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
           borderRadius: BorderRadius.circular(RadiusTokens.xl3),
         ),
         backgroundColor: tm.brandWhite,
-        titlePadding: const EdgeInsets.fromLTRB(Spacing.xl3, Spacing.xl3, Spacing.xl3, 0),
-        contentPadding: const EdgeInsets.fromLTRB(Spacing.xl3, Spacing.md, Spacing.xl3, 0),
-        actionsPadding: const EdgeInsets.fromLTRB(Spacing.sm, Spacing.sm, Spacing.sm, Spacing.sm),
+        titlePadding: const EdgeInsets.fromLTRB(
+          Spacing.xl3,
+          Spacing.xl3,
+          Spacing.xl3,
+          0,
+        ),
+        contentPadding: const EdgeInsets.fromLTRB(
+          Spacing.xl3,
+          Spacing.md,
+          Spacing.xl3,
+          0,
+        ),
+        actionsPadding: const EdgeInsets.fromLTRB(
+          Spacing.sm,
+          Spacing.sm,
+          Spacing.sm,
+          Spacing.sm,
+        ),
         title: Row(
           children: [
             Container(
@@ -1518,7 +1726,11 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
             ),
             child: Text(
               "Cancel",
-              style: GoogleFonts.inter(color: tm.textTertiary, fontWeight: FontWeight.w600, fontSize: 14),
+              style: GoogleFonts.inter(
+                color: tm.textTertiary,
+                fontWeight: FontWeight.w600,
+                fontSize: 14,
+              ),
             ),
           ),
           TextButton(
@@ -1576,7 +1788,10 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
   }
 
   /// Show premium confirmation dialog before cancelling the trip.
-  Future<void> _confirmCancel(BuildContext context, TripDetailModel trip) async {
+  Future<void> _confirmCancel(
+    BuildContext context,
+    TripDetailModel trip,
+  ) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1584,9 +1799,24 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
           borderRadius: BorderRadius.circular(RadiusTokens.xl3),
         ),
         backgroundColor: tm.brandWhite,
-        titlePadding: const EdgeInsets.fromLTRB(Spacing.xl3, Spacing.xl3, Spacing.xl3, 0),
-        contentPadding: const EdgeInsets.fromLTRB(Spacing.xl3, Spacing.md, Spacing.xl3, 0),
-        actionsPadding: const EdgeInsets.fromLTRB(Spacing.sm, Spacing.sm, Spacing.sm, Spacing.sm),
+        titlePadding: const EdgeInsets.fromLTRB(
+          Spacing.xl3,
+          Spacing.xl3,
+          Spacing.xl3,
+          0,
+        ),
+        contentPadding: const EdgeInsets.fromLTRB(
+          Spacing.xl3,
+          Spacing.md,
+          Spacing.xl3,
+          0,
+        ),
+        actionsPadding: const EdgeInsets.fromLTRB(
+          Spacing.sm,
+          Spacing.sm,
+          Spacing.sm,
+          Spacing.sm,
+        ),
         title: Row(
           children: [
             Container(
@@ -1658,7 +1888,11 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
             ),
             child: Text(
               "Keep Trip",
-              style: GoogleFonts.inter(color: tm.textTertiary, fontWeight: FontWeight.w600, fontSize: 14),
+              style: GoogleFonts.inter(
+                color: tm.textTertiary,
+                fontWeight: FontWeight.w600,
+                fontSize: 14,
+              ),
             ),
           ),
           TextButton(
@@ -1690,7 +1924,8 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
     String? error;
     try {
       final result = await cubit.cancelTrip(trip.tripId);
-      final cancelledCount = (result['cancelled_bookings'] as List?)?.length ?? 0;
+      final cancelledCount =
+          (result['cancelled_bookings'] as List?)?.length ?? 0;
       final refundedCount = (result['refunded_payments'] as List?)?.length ?? 0;
 
       if (!context.mounted) return;
@@ -1701,10 +1936,7 @@ class _TripDetailScreenState extends State<TripDetailScreen> {
           'Trip cancelled. $cancelledCount booking(s) cancelled, $refundedCount payment(s) refunded.',
         );
       } else {
-        AppSnackbar.success(
-          context,
-          'Trip cancelled successfully.',
-        );
+        AppSnackbar.success(context, 'Trip cancelled successfully.');
       }
 
       // Pop with 'cancelled' result so TripsScreen can react accordingly
@@ -1804,7 +2036,10 @@ class _DayTimeline extends StatelessWidget {
                     end: Alignment.bottomRight,
                   ),
                   borderRadius: BorderRadius.circular(RadiusTokens.md),
-                  border: Border.all(color: tm.sapphire.withValues(alpha: 0.3), width: 0.5),
+                  border: Border.all(
+                    color: tm.sapphire.withValues(alpha: 0.3),
+                    width: 0.5,
+                  ),
                 ),
                 alignment: Alignment.center,
                 child: Text(
@@ -1845,7 +2080,10 @@ class _DayTimeline extends StatelessWidget {
               ),
               if (day.date != null)
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: Spacing.md, vertical: Spacing.xs),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: Spacing.md,
+                    vertical: Spacing.xs,
+                  ),
                   decoration: BoxDecoration(
                     color: tm.sapphire.withValues(alpha: 0.08),
                     borderRadius: BorderRadius.circular(RadiusTokens.md),
@@ -1878,7 +2116,10 @@ class _DayTimeline extends StatelessWidget {
                 ),
                 child: Text(
                   'No stops planned yet',
-                  style: GoogleFonts.inter(color: tm.textTertiary, fontSize: 13),
+                  style: GoogleFonts.inter(
+                    color: tm.textTertiary,
+                    fontSize: 13,
+                  ),
                 ),
               ),
             )
@@ -1894,16 +2135,26 @@ class _DayTimeline extends StatelessWidget {
             }),
 
           // Travel time
-          if (day.stops.isNotEmpty && day.stops.any((s) => s.minutesFromPrevStop != null && s.minutesFromPrevStop! > 0))
+          if (day.stops.isNotEmpty &&
+              day.stops.any(
+                (s) =>
+                    s.minutesFromPrevStop != null && s.minutesFromPrevStop! > 0,
+              ))
             Padding(
-              padding: const EdgeInsets.only(left: Spacing.xl10, top: Spacing.sm),
+              padding: const EdgeInsets.only(
+                left: Spacing.xl10,
+                top: Spacing.sm,
+              ),
               child: Row(
                 children: [
                   Icon(Icons.access_time, size: 14, color: tm.sapphireLight),
                   const SizedBox(width: Spacing.sm),
                   Text(
                     'Total: ${day.stops.fold(0, (int sum, s) => sum + (s.minutesFromPrevStop ?? 0))} min travel',
-                    style: GoogleFonts.inter(fontSize: 11, color: tm.textTertiary),
+                    style: GoogleFonts.inter(
+                      fontSize: 11,
+                      color: tm.textTertiary,
+                    ),
                   ),
                 ],
               ),
@@ -1949,7 +2200,10 @@ class _StopTimelineCard extends StatelessWidget {
                   gradient: LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
-                    colors: [tm.sapphire.withValues(alpha: 0.4), tm.sapphire.withValues(alpha: 0.1)],
+                    colors: [
+                      tm.sapphire.withValues(alpha: 0.4),
+                      tm.sapphire.withValues(alpha: 0.1),
+                    ],
                   ),
                 ),
               ),
@@ -2008,10 +2262,9 @@ class _StopTimelineCard extends StatelessWidget {
                       borderRadius: BorderRadius.circular(RadiusTokens.xl3),
                       onTap: () {
                         if (stop.placeId != null && stop.placeId!.isNotEmpty) {
-                          Navigator.of(context).pushNamed(
-                            '/place-detail',
-                            arguments: stop.placeId,
-                          );
+                          Navigator.of(
+                            context,
+                          ).pushNamed('/place-detail', arguments: stop.placeId);
                         }
                       },
                       child: Container(
@@ -2053,8 +2306,12 @@ class _StopTimelineCard extends StatelessWidget {
                                     ),
                                     decoration: BoxDecoration(
                                       color: timeColor.withValues(alpha: 0.12),
-                                      borderRadius: BorderRadius.circular(RadiusTokens.md),
-                                      border: Border.all(color: timeColor.withValues(alpha: 0.2)),
+                                      borderRadius: BorderRadius.circular(
+                                        RadiusTokens.md,
+                                      ),
+                                      border: Border.all(
+                                        color: timeColor.withValues(alpha: 0.2),
+                                      ),
                                     ),
                                     child: Text(
                                       timeLabel,
@@ -2105,7 +2362,8 @@ class _StopTimelineCard extends StatelessWidget {
                             ),
 
                             // AI notes — expandable recommendation
-                            if (stop.aiNotes != null && stop.aiNotes!.isNotEmpty) ...[
+                            if (stop.aiNotes != null &&
+                                stop.aiNotes!.isNotEmpty) ...[
                               const SizedBox(height: Spacing.sm),
                               ExpandableRecommendation(
                                 text: stop.aiNotes!,
@@ -2123,8 +2381,12 @@ class _StopTimelineCard extends StatelessWidget {
                                   Container(
                                     padding: const EdgeInsets.all(Spacing.xxs),
                                     decoration: BoxDecoration(
-                                      color: tm.sapphire.withValues(alpha: 0.08),
-                                      borderRadius: BorderRadius.circular(RadiusTokens.sm),
+                                      color: tm.sapphire.withValues(
+                                        alpha: 0.08,
+                                      ),
+                                      borderRadius: BorderRadius.circular(
+                                        RadiusTokens.sm,
+                                      ),
                                     ),
                                     child: Icon(
                                       _travelModeIcon(stop.travelMode!),
@@ -2145,17 +2407,24 @@ class _StopTimelineCard extends StatelessWidget {
                             ],
 
                             // Address
-                            if (stop.address != null && stop.address!.isNotEmpty) ...[
+                            if (stop.address != null &&
+                                stop.address!.isNotEmpty) ...[
                               const SizedBox(height: Spacing.xs),
                               Row(
                                 children: [
-                                  Icon(Icons.location_on_outlined,
-                                      size: 12, color: tm.sapphireLight),
+                                  Icon(
+                                    Icons.location_on_outlined,
+                                    size: 12,
+                                    color: tm.sapphireLight,
+                                  ),
                                   const SizedBox(width: Spacing.xxs),
                                   Expanded(
                                     child: Text(
                                       stop.address!,
-                                      style: GoogleFonts.inter(fontSize: 11, color: tm.textTertiary),
+                                      style: GoogleFonts.inter(
+                                        fontSize: 11,
+                                        color: tm.textTertiary,
+                                      ),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                     ),
@@ -2179,7 +2448,10 @@ class _StopTimelineCard extends StatelessWidget {
 
   Widget _metaChip(String label, IconData icon, Color accentColor) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: Spacing.md, vertical: Spacing.xs),
+      padding: const EdgeInsets.symmetric(
+        horizontal: Spacing.md,
+        vertical: Spacing.xs,
+      ),
       decoration: BoxDecoration(
         color: accentColor.withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(RadiusTokens.md),
@@ -2267,8 +2539,6 @@ class _StopTimelineCard extends StatelessWidget {
   }
 }
 
-
-
 String _categoryLabel(String category) {
   switch (category.toLowerCase()) {
     case 'hotel':
@@ -2333,12 +2603,14 @@ class _MapMarker extends StatelessWidget {
             color: color,
             shape: BoxShape.circle,
             border: Border.all(
-          color: isSelected ? tm.deepRoyalBlue : tm.brandWhite,
-          width: isSelected ? 3 : 2,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: (isSelected ? tm.deepRoyalBlue.withValues(alpha: 0.4) : tm.deepNavy.withValues(alpha: 0.2)),
+              color: isSelected ? tm.deepRoyalBlue : tm.brandWhite,
+              width: isSelected ? 3 : 2,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: (isSelected
+                    ? tm.deepRoyalBlue.withValues(alpha: 0.4)
+                    : tm.deepNavy.withValues(alpha: 0.2)),
                 blurRadius: isSelected ? 10 : 6,
                 offset: const Offset(0, 2),
               ),

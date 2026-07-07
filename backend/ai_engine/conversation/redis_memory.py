@@ -215,6 +215,49 @@ class SessionManager:
         active_key = f"{REDIS_ACTIVE_SESSION_PREFIX}{user_id}"
         return bool(await self._redis.exists(active_key))
 
+    async def get_turn_session_id(self, user_id: str, turn_id: str) -> Optional[str]:
+        """Find the conversation session associated with a retryable client turn."""
+        if not self._redis or not turn_id:
+            return None
+        try:
+            return await self._redis.get(f"turn_session:{user_id}:{turn_id}")
+        except Exception as exc:
+            logger.warning("Could not load turn session mapping: %s", exc)
+            return None
+
+    async def bind_turn_session(self, user_id: str, turn_id: str, session_id: str) -> None:
+        """Persist a turn-to-session mapping so retries resume the same state."""
+        if not self._redis or not turn_id or not session_id:
+            return
+        try:
+            key = f"turn_session:{user_id}:{turn_id}"
+            await self._redis.set(key, session_id, ex=SESSION_TTL_SECONDS, nx=True)
+        except Exception as exc:
+            logger.warning("Could not save turn session mapping: %s", exc)
+
+    async def claim_turn_processing(self, user_id: str, turn_id: str) -> Optional[bool]:
+        """Claim a turn across workers, returning None when Redis is unavailable."""
+        if not self._redis or not turn_id:
+            return None
+        try:
+            return bool(await self._redis.set(
+                f"turn_processing:{user_id}:{turn_id}",
+                "1",
+                ex=600,
+                nx=True,
+            ))
+        except Exception as exc:
+            logger.warning("Could not claim turn processing: %s", exc)
+            return None
+
+    async def release_turn_processing(self, user_id: str, turn_id: str) -> None:
+        if not self._redis or not turn_id:
+            return
+        try:
+            await self._redis.delete(f"turn_processing:{user_id}:{turn_id}")
+        except Exception as exc:
+            logger.warning("Could not release turn processing claim: %s", exc)
+
     # ── Phase-aware helpers ──────────────────────────────────────────────────
 
     async def resume_or_create(

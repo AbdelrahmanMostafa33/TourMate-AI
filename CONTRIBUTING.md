@@ -249,7 +249,7 @@ flutter test --coverage
 - Test files follow the pattern `test_<module_name>.py`
 - Async tests should use `async def` with pytest-asyncio (auto-enabled)
 - Use fixtures from the nearest test `conftest.py`; integration database fixtures live in `backend/tests/integration/conftest.py`, while AI-engine factories live in `backend/tests/unit/test_ai_engine/conftest.py`.
-- Mock external services (Amadeus, Stripe, Gemini, Groq) in unit tests
+- Mock external services (Duffel, Stripe, Gemini, Groq) in unit tests
 
 **Mobile:**
 - Use `flutter_test` with `Mockito` for mocking dependencies
@@ -286,7 +286,7 @@ type(scope): brief description
 
 Examples:
 - `feat(ai-engine): add multi-city itinerary support`
-- `fix(api): handle null response from Amadeus flight search`
+- `fix(api): handle null response from Duffel flight search`
 - `docs(backend): update setup guide with Stripe env vars`
 
 ### PR Description Template
@@ -376,7 +376,7 @@ Closes #42
 ```
 fix(api): handle empty flight search results
 
-Amadeus returns 200 with empty data when no flights are found.
+Duffel returns 200 with empty data when no flights are found.
 Changed the response to return an empty list instead of 500.
 
 Fixes #87

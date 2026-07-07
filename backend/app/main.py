@@ -4,9 +4,8 @@ import logging
 sys.path.append(os.path.join(os.path.dirname(__file__), '..', '..'))
 
 from app.core.logging import setup_logging
-setup_logging()
-
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
+setup_logging()
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware

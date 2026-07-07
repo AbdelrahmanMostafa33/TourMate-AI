@@ -81,7 +81,7 @@ activate App
 App -> Backend: Flight request
 activate Backend
 
-Backend -> Backend: Search flights via Amadeus
+Backend -> Backend: Search flights via Duffel
 Backend --> App: Flight options listed
 deactivate Backend
 

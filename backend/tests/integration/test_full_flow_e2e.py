@@ -10,15 +10,19 @@ complete user journey:
   5. Hotel search & selection
   6. Completion
 
-External services (Amadeus flight search, DB hotel search) are mocked so the
+External services (Duffel flight search, DB hotel search) are mocked so the
 test is deterministic and doesn't require network access or a seeded database.
 """
 
 import json
+from datetime import date, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import uuid
+
+
+MOCK_FLIGHT_DATE = date.today() + timedelta(days=30)
 
 
 # ── Mock Data ──────────────────────────────────────────────────────────────────
@@ -31,10 +35,10 @@ MOCK_FLIGHT_OFFERS = [
         "flight_number": "EK123",
         "origin_iata": "DXB",
         "destination_iata": "CAI",
-        "departure_at": "2026-07-21T08:00:00",
-        "arrival_at": "2026-07-21T10:00:00",
-        "departure_at_formatted": "Jul 21, 08:00",
-        "arrival_at_formatted": "Jul 21, 10:00",
+        "departure_at": f"{MOCK_FLIGHT_DATE.isoformat()}T08:00:00",
+        "arrival_at": f"{MOCK_FLIGHT_DATE.isoformat()}T10:00:00",
+        "departure_at_formatted": MOCK_FLIGHT_DATE.strftime("%b %d, 08:00"),
+        "arrival_at_formatted": MOCK_FLIGHT_DATE.strftime("%b %d, 10:00"),
         "cabin_class": "ECONOMY",
         "total_price": 180.50,
         "currency": "EUR",
@@ -51,10 +55,10 @@ MOCK_FLIGHT_OFFERS = [
         "flight_number": "SV555",
         "origin_iata": "DXB",
         "destination_iata": "CAI",
-        "departure_at": "2026-07-21T18:15:00",
-        "arrival_at": "2026-07-21T23:15:00",
-        "departure_at_formatted": "Jul 21, 18:15",
-        "arrival_at_formatted": "Jul 21, 23:15",
+        "departure_at": f"{MOCK_FLIGHT_DATE.isoformat()}T18:15:00",
+        "arrival_at": f"{MOCK_FLIGHT_DATE.isoformat()}T23:15:00",
+        "departure_at_formatted": MOCK_FLIGHT_DATE.strftime("%b %d, 18:15"),
+        "arrival_at_formatted": MOCK_FLIGHT_DATE.strftime("%b %d, 23:15"),
         "cabin_class": "ECONOMY",
         "total_price": 228.71,
         "currency": "EUR",
@@ -252,7 +256,7 @@ def _mock_invoke_with_fallback(agent_role, messages, structured_output=None, **k
                     if any(k in msg_text for k in ("dubai", "fly from", "origin")):
                         kw["origin_city"] = "Dubai"
                     if any(k in msg_text for k in ("july", "jul ", "21")):
-                        kw["travel_dates"] = "2026-07-21"
+                        kw["travel_dates"] = MOCK_FLIGHT_DATE.isoformat()
                     return InterpreterOutput(
                         action="search_flights",
                         extracted=ExtractedSlots(**kw),
@@ -320,15 +324,15 @@ class TestFullFlowE2E:
         # ── Patch external services ──────────────────────────────────────
         with (
             patch(
-                "ai_engine.conversation.orchestrator.search_flights_for_trip",
+                "ai_engine.agents.flight_selection_agent.search_flights_for_trip",
                 new=AsyncMock(return_value=MOCK_FLIGHT_OFFERS),
             ),
             patch(
-                "ai_engine.conversation.orchestrator.hs_search_hotels",
+                "ai_engine.agents.hotel_selection_agent.search_hotels_for_trip",
                 new=AsyncMock(return_value=MOCK_HOTEL_OFFERS),
             ),
             patch(
-                "ai_engine.conversation.orchestrator.get_session_manager",
+                "ai_engine.conversation.redis_memory.get_session_manager",
                 new=AsyncMock(return_value=_MockSessionManager()),
             ),
             patch(
@@ -501,6 +505,28 @@ class TestFullFlowE2E:
             if flight_search_results:
                 flight_seen = True
             print(f"  After date: phase={last_turn_phase} flight_options_present={flight_seen}")
+
+            # A multi-day trip gets an inferred return date, which the flow
+            # asks the user to confirm before it searches Duffel. Accept that
+            # date so this test exercises the actual search path.
+            if (
+                not flight_seen
+                and "does that work" in (result.get("message") or "").lower()
+            ):
+                result = await handle_chat(
+                    user_id=user_id,
+                    user_message="yes",
+                    session_id=session_id,
+                )
+                session_id = result.get("session_id", session_id)
+                last_turn_phase = result.get("phase", "")
+                flight_search_results = result.get("flight_search_results")
+                if flight_search_results:
+                    flight_seen = True
+                print(
+                    f"  After return-date confirmation: phase={last_turn_phase} "
+                    f"flight_options_present={flight_seen}"
+                )
 
             # If the system asks for more details (dates, origin), provide them
             for turn in range(11, 15):

@@ -11,7 +11,7 @@ import logging
 import re
 
 
-_TOKEN_RE = re.compile(r"token=[^&\s]+")
+_TOKEN_RE = re.compile(r"token=[^&\s]+", re.IGNORECASE)
 
 
 class TokenRedactionFilter(logging.Filter):
@@ -36,12 +36,18 @@ class TokenRedactionFilter(logging.Filter):
 
 
 def setup_logging() -> None:
-    """Install token-redaction filter on uvicorn access logger and root logger."""
-    filter_ = TokenRedactionFilter()
+    """Install token redaction on direct and propagated log records."""
+
+    def install_filter(target: logging.Filterer) -> None:
+        if not any(isinstance(item, TokenRedactionFilter) for item in target.filters):
+            target.addFilter(TokenRedactionFilter())
 
     # Uvicorn access logger (logs HTTP/WebSocket request URLs including query string)
-    access_logger = logging.getLogger("uvicorn.access")
-    access_logger.addFilter(filter_)
+    install_filter(logging.getLogger("uvicorn.access"))
 
-    # Root logger (catches everything else)
-    logging.getLogger().addFilter(filter_)
+    # Logger filters do not run on records propagated from child loggers.
+    # Root handlers see those records, so attach the filter there as well.
+    root_logger = logging.getLogger()
+    install_filter(root_logger)
+    for handler in root_logger.handlers:
+        install_filter(handler)

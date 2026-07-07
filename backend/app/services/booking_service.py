@@ -73,8 +73,8 @@ def _generate_confirmation_number(provider: BookingProvider = BookingProvider.di
         # Airbnb format: HX + 8 uppercase letters
         return "HX" + "".join(random.choices(string.ascii_uppercase, k=8))
 
-    if provider == BookingProvider.amadeus:
-        # Amadeus PNR format: 6 uppercase letters (like airline record locator)
+    if provider in (BookingProvider.amadeus, BookingProvider.duffel):
+        # Airline record locator style.
         return "".join(random.choices(string.ascii_uppercase, k=6))
 
     if provider == BookingProvider.other or provider == BookingProvider.direct:
@@ -103,7 +103,7 @@ def _determine_booking_provider(booking_type: BookingType) -> BookingProvider:
     """Map booking type to a realistic mock provider."""
     mapping = {
         BookingType.hotel:     BookingProvider.booking_com,
-        BookingType.flight:    BookingProvider.amadeus,
+        BookingType.flight:    BookingProvider.duffel,
     }
     return mapping.get(booking_type, BookingProvider.direct)
 
@@ -138,6 +138,12 @@ _PROVIDER_DISPLAY: dict[BookingProvider, dict[str, str]] = {
         "website":        "https://www.amadeus.com",
         "support_url":    "https://www.amadeus.com/help",
         "logo_url":       "https://logos.example.com/amadeus.png",
+    },
+    BookingProvider.duffel: {
+        "display_name":   "Duffel",
+        "website":        "https://duffel.com",
+        "support_url":    "https://help.duffel.com/",
+        "logo_url":       "https://logos.example.com/duffel.png",
     },
     BookingProvider.direct: {
         "display_name":   "Hotel Direct",

@@ -436,6 +436,7 @@ async def process_message_stream(
     image_bytes:  Optional[bytes] = None,
     image_data:   Optional[str] = None,
     connection_generation: int | None = None,
+    turn_id:       Optional[str] = None,
 ) -> Optional[str]:
     """Process a message with streaming token-by-token response.
 
@@ -447,6 +448,7 @@ async def process_message_stream(
     Returns the conversation_id (used as session_id) for subsequent calls.
     """
     svc = ChatService(db)
+    turn_id = turn_id if isinstance(turn_id, str) and turn_id and len(turn_id) <= 128 else None
 
     # ── Use conversation_id as the stable AI engine session_id ────────────
     # This is the key fix for conversation continuity: the AI engine
@@ -454,6 +456,7 @@ async def process_message_stream(
     # conversation_id (which never changes), we ensure that reopening a
     # conversation always finds (or rebuilds) the correct state.
     effective_session_id = conversation.conversation_id
+    turn_already_processed = False
 
     logger.info(
         "[DIAG][process_message_stream] ENTRY conv=%s trip=%s user=%s "
@@ -471,6 +474,9 @@ async def process_message_stream(
         from ai_engine.conversation.redis_memory import get_session_manager
         redis_mgr = await get_session_manager()
         existing = await redis_mgr.load(effective_session_id)
+        turn_already_processed = bool(
+            existing and turn_id in existing.processed_turns
+        )
         if existing is None:
             # State not in Redis — rebuild from DB
             rebuilt_dict = await svc.rebuild_conversation_state_from_db(
@@ -480,6 +486,7 @@ async def process_message_stream(
                 from ai_engine.conversation.conversation_state import ConversationState
                 rebuilt_state = ConversationState.from_dict(rebuilt_dict)
                 await redis_mgr.save(rebuilt_state)
+                turn_already_processed = turn_id in rebuilt_state.processed_turns
                 logger.info(
                     "[ChatRoutes] Rebuilt Redis ConversationState for session %s "
                     "from DB records (%d msgs, phase=%s)",
@@ -512,8 +519,9 @@ async def process_message_stream(
         )
 
     # ── Save user message (with image if provided) ────────────────────────
-    await svc.save_user_message(conversation.conversation_id, user_text, image_data=image_data)
-    await db.commit()
+    if not turn_already_processed:
+        await svc.save_user_message(conversation.conversation_id, user_text, image_data=image_data)
+        await db.commit()
 
     # ── Capture generation for staleness checks during streaming ──────────
     # Keep the lease captured by the websocket handler. Reading the current
@@ -543,6 +551,8 @@ async def process_message_stream(
     response_segments: list[dict] = []
     response_cards: list[dict] = []
     response_auxiliary: dict = {}
+    image_features_card_streamed = False
+    already_persisted = False
 
     initial_pool_state = await svc.load_pool_for_trip(trip.trip_id)
 
@@ -554,6 +564,7 @@ async def process_message_stream(
     if not await _send_stale(ws_key, build_event(
         ChatEventType.RESPONSE_STARTED,
         sequence=_seq,
+        response_id=turn_id,
     ), stream_generation):
         return ai_session_id
 
@@ -576,12 +587,46 @@ async def process_message_stream(
             initial_pool_state=initial_pool_state,
             recovery_state=_recovery_state,
             home_city=profile_data.get("home_city"),
+            turn_id=turn_id,
         ):
             event_type = chunk.get("type")
 
             if event_type == "session":
                 session_data  = chunk.get("data", {})
                 ai_session_id = session_data.get("session_id")
+                already_persisted = bool(
+                    session_data.get("duplicate") and session_data.get("persisted")
+                )
+                _seq += 1
+                if not await _send_stale(ws_key, build_event(
+                    ChatEventType.SESSION,
+                    sequence=_seq,
+                    response_id=turn_id,
+                    data={
+                        "session_id": ai_session_id,
+                        "phase": session_data.get("phase", "greeting"),
+                        "trip_id": session_data.get("trip_id"),
+                    },
+                ), stream_generation):
+                    stream_succeeded = False
+                    break
+
+            elif event_type == "image_features":
+                features_data = chunk.get("data", {})
+                image_features_card_streamed = True
+                _seq += 1
+                if not await _send_stale(ws_key, build_event(
+                    ChatEventType.CARD,
+                    sequence=_seq,
+                    response_id=turn_id,
+                    data={
+                        "card_type": ChatCardType.IMAGE_FEATURES.value,
+                        "data": features_data,
+                        "presentation": "append",
+                    },
+                ), stream_generation):
+                    stream_succeeded = False
+                    break
 
             elif event_type == "text":
                 content        = chunk.get("content", "")
@@ -591,18 +636,31 @@ async def process_message_stream(
                 if not await _send_stale(ws_key, build_event(
                     ChatEventType.TEXT_DELTA,
                     sequence=_seq,
+                    response_id=turn_id,
                     data={"text": content},
                 ), stream_generation):
                     stream_succeeded = False
                     break
 
             elif event_type == "progress":
-                if not await _send_stale(ws_key, chunk, stream_generation):
+                _seq += 1
+                if not await _send_stale(ws_key, build_event(
+                    ChatEventType.PROGRESS,
+                    sequence=_seq,
+                    response_id=turn_id,
+                    data=chunk.get("data", {}),
+                ), stream_generation):
                     stream_succeeded = False
                     break
 
             elif event_type == "phase":
-                if not await _send_stale(ws_key, chunk, stream_generation):
+                _seq += 1
+                if not await _send_stale(ws_key, build_event(
+                    ChatEventType.PHASE,
+                    sequence=_seq,
+                    response_id=turn_id,
+                    data=chunk.get("data", {}),
+                ), stream_generation):
                     stream_succeeded = False
                     break
 
@@ -647,6 +705,7 @@ async def process_message_stream(
                     if not await _send_stale(ws_key, build_event(
                         ChatEventType.CARD,
                         sequence=_seq,
+                        response_id=turn_id,
                         data={
                             "card_type": card_type,
                             "data": card_data,
@@ -683,6 +742,8 @@ async def process_message_stream(
                             )
 
                     elif card_type == ChatCardType.IMAGE_FEATURES.value:
+                        if image_features_card_streamed:
+                            continue
                         logger.info(
                             "[ChatRoutes] Forwarded image_features via protocol card: %s",
                             card_data.get("interests", [])[:3],
@@ -720,6 +781,7 @@ async def process_message_stream(
         await _send_stale(ws_key, build_event(
             ChatEventType.TEXT_DELTA,
             sequence=_seq,
+                        response_id=turn_id,
             data={"text": full_response},
         ), stream_generation)
 
@@ -731,6 +793,23 @@ async def process_message_stream(
             "(gen=%d, current=%d)",
             ws_key, stream_generation, manager.get_generation(ws_key),
         )
+        if turn_id and ai_session_id:
+            try:
+                from ai_engine.conversation.redis_memory import get_session_manager
+                turn_manager = await get_session_manager()
+                await turn_manager.release_turn_processing(user_id, turn_id)
+            except Exception as release_err:
+                logger.warning("Could not release interrupted turn claim: %s", release_err)
+        return ai_session_id
+
+    if already_persisted:
+        _seq += 1
+        await manager.send(ws_key, build_event(
+            ChatEventType.RESPONSE_COMPLETED,
+            sequence=_seq,
+            response_id=turn_id,
+            data={"status": "ok", "segments": response_segments},
+        ), generation=stream_generation)
         return ai_session_id
 
     # ── At this point, the stream is consumed. Do persistence, then send ──
@@ -964,6 +1043,20 @@ async def process_message_stream(
 
     await db.commit()
 
+    if turn_id and ai_session_id:
+        try:
+            from ai_engine.conversation.redis_memory import get_session_manager
+            turn_manager = await get_session_manager()
+            turn_state = await turn_manager.load(ai_session_id)
+            if turn_state and turn_id in turn_state.processed_turns:
+                turn_state.processed_turns[turn_id]["persisted"] = True
+                await turn_manager.save(turn_state)
+                await svc.save_state_snapshot(conversation.conversation_id, turn_state)
+                await db.commit()
+                await turn_manager.release_turn_processing(user_id, turn_id)
+        except Exception as turn_err:
+            logger.warning("[ChatRoutes] Could not mark turn persisted: %s", turn_err)
+
     logger.info(
         "[DIAG][process_message_stream] RETURN conv=%s ai_session_id=%s "
         "was_approved=%s stops_created=%d",
@@ -980,6 +1073,7 @@ async def process_message_stream(
     await manager.send(ws_key, build_event(
         ChatEventType.RESPONSE_COMPLETED,
         sequence=_seq,
+        response_id=turn_id,
         data=completed_data,
     ), generation=stream_generation)
 
@@ -989,6 +1083,7 @@ async def process_message_stream(
         await manager.send(ws_key, build_event(
             ChatEventType.TRIP_APPROVED,
             sequence=_seq,
+            response_id=turn_id,
         ), generation=stream_generation)
 
     # ── Notify Flutter of actions ─────────────────────────────────────────
@@ -997,12 +1092,14 @@ async def process_message_stream(
         await manager.send(ws_key, build_event(
             ChatEventType.ACTIONS_APPLIED,
             sequence=_seq,
+            response_id=turn_id,
             data={"actions": updated_actions},
         ), generation=stream_generation)
         _seq += 1
         await manager.send(ws_key, build_event(
             ChatEventType.ITINERARY_UPDATED,
             sequence=_seq,
+            response_id=turn_id,
         ), generation=stream_generation)
 
     return ai_session_id
@@ -1047,6 +1144,10 @@ async def websocket_new_chat(
                 continue
             
             user_text = data.get("message", "").strip()
+            ai_session_id = data.get("session_id") or ai_session_id
+            turn_id = data.get("turn_id")
+            if not isinstance(turn_id, str) or not turn_id or len(turn_id) > 128:
+                turn_id = str(uuid.uuid4())
             
             # Extract image data if present
             image_bytes = None
@@ -1079,6 +1180,7 @@ async def websocket_new_chat(
                     image_bytes=image_bytes,
                     image_data=image_data,
                     connection_generation=connection_generation,
+                    turn_id=turn_id,
                 )
 
                 history_list.append({"role": "user", "content": effective_message})
@@ -1105,6 +1207,8 @@ async def websocket_new_chat(
             response_segments_new: list[dict] = []
             response_cards_new: list[dict] = []
             response_auxiliary_new: dict = {}
+            image_features_card_streamed_new = False
+            already_persisted_new = False
             _new_seq = 0
 
             # ── Send RESPONSE_STARTED ────────────────────────────────────
@@ -1112,6 +1216,7 @@ async def websocket_new_chat(
             await manager.send(ws_key, build_event(
                 ChatEventType.RESPONSE_STARTED,
                 sequence=_new_seq,
+                response_id=turn_id,
             ), generation=connection_generation)
 
             stream_succeeded_new = True
@@ -1127,12 +1232,74 @@ async def websocket_new_chat(
                     token=token,
                     session_id=ai_session_id,
                     home_city=profile_data.get("home_city"),
+                    turn_id=turn_id,
                 ):
                     event_type = chunk.get("type")
 
                     if event_type == "session":
                         session_data  = chunk.get("data", {})
                         ai_session_id = session_data.get("session_id")
+                        already_persisted_new = bool(
+                            session_data.get("duplicate") and session_data.get("persisted")
+                        )
+                        _new_seq += 1
+                        await manager.send(ws_key, build_event(
+                            ChatEventType.SESSION,
+                            sequence=_new_seq,
+                            response_id=turn_id,
+                            data={
+                                "session_id": ai_session_id,
+                                "phase": session_data.get("phase", "greeting"),
+                                "trip_id": session_data.get("trip_id"),
+                            },
+                        ), generation=connection_generation)
+                        existing_trip_id = session_data.get("trip_id")
+                        if existing_trip_id and not trip:
+                            existing_trip_result = await db.execute(
+                                select(Trip)
+                                .options(selectinload(Trip.conversation))
+                                .where(
+                                    Trip.trip_id == existing_trip_id,
+                                    Trip.user_id == user_id,
+                                )
+                            )
+                            trip = existing_trip_result.scalar_one_or_none()
+                            if trip:
+                                conversation = await get_or_create_conversation(trip, user_id, db)
+                                await db.commit()
+                                profile_data = await get_profile_data(user_id, trip.trip_id, db)
+                                _new_seq += 1
+                                await manager.send(ws_key, build_event(
+                                    ChatEventType.TRIP_CREATED,
+                                    sequence=_new_seq,
+                                    response_id=turn_id,
+                                    data={"trip_id": trip.trip_id},
+                                ), generation=connection_generation)
+                                manager.disconnect(
+                                    ws_key,
+                                    websocket=websocket,
+                                    generation=connection_generation,
+                                )
+                                ws_key = trip.trip_id
+                                connection_generation = await manager.connect_existing(
+                                    ws_key, websocket,
+                                )
+
+                    elif event_type == "image_features":
+                        image_features_card_streamed_new = True
+                        _new_seq += 1
+                        if not await manager.send(ws_key, build_event(
+                            ChatEventType.CARD,
+                            sequence=_new_seq,
+                            response_id=turn_id,
+                            data={
+                                "card_type": ChatCardType.IMAGE_FEATURES.value,
+                                "data": chunk.get("data", {}),
+                                "presentation": "append",
+                            },
+                        ), generation=connection_generation):
+                            stream_succeeded_new = False
+                            break
 
                     elif event_type == "text":
                         content        = chunk.get("content", "")
@@ -1141,22 +1308,31 @@ async def websocket_new_chat(
                         if not await manager.send(ws_key, build_event(
                             ChatEventType.TEXT_DELTA,
                             sequence=_new_seq,
+                            response_id=turn_id,
                             data={"text": content},
                         ), generation=connection_generation):
                             stream_succeeded_new = False
                             break
 
                     elif event_type == "progress":
-                        if not await manager.send(
-                            ws_key, chunk, generation=connection_generation,
-                        ):
+                        _new_seq += 1
+                        if not await manager.send(ws_key, build_event(
+                            ChatEventType.PROGRESS,
+                            sequence=_new_seq,
+                            response_id=turn_id,
+                            data=chunk.get("data", {}),
+                        ), generation=connection_generation):
                             stream_succeeded_new = False
                             break
 
                     elif event_type == "phase":
-                        if not await manager.send(
-                            ws_key, chunk, generation=connection_generation,
-                        ):
+                        _new_seq += 1
+                        if not await manager.send(ws_key, build_event(
+                            ChatEventType.PHASE,
+                            sequence=_new_seq,
+                            response_id=turn_id,
+                            data=chunk.get("data", {}),
+                        ), generation=connection_generation):
                             stream_succeeded_new = False
                             break
 
@@ -1187,6 +1363,7 @@ async def websocket_new_chat(
                             if not await manager.send(ws_key, build_event(
                                 ChatEventType.CARD,
                                 sequence=_new_seq,
+                                response_id=turn_id,
                                 data={
                                     "card_type": card_type,
                                     "data": card_data,
@@ -1252,8 +1429,36 @@ async def websocket_new_chat(
                 await manager.send(ws_key, build_event(
                     ChatEventType.TEXT_DELTA,
                     sequence=_new_seq,
+                    response_id=turn_id,
                     data={"text": full_response},
                 ), generation=connection_generation)
+
+            if not stream_succeeded_new:
+                logger.info(
+                    "[ChatRoutes] New-chat stream became stale for key=%s; skipping persistence",
+                    ws_key,
+                )
+                if turn_id and ai_session_id:
+                    try:
+                        from ai_engine.conversation.redis_memory import get_session_manager
+                        _turn_manager = await get_session_manager()
+                        await _turn_manager.release_turn_processing(user_id, turn_id)
+                    except Exception as release_err:
+                        logger.warning(
+                            "Could not release interrupted new-chat turn claim: %s",
+                            release_err,
+                        )
+                break
+
+            if already_persisted_new:
+                _new_seq += 1
+                await manager.send(ws_key, build_event(
+                    ChatEventType.RESPONSE_COMPLETED,
+                    sequence=_new_seq,
+                    response_id=turn_id,
+                    data={"status": "ok", "segments": response_segments_new},
+                ), generation=connection_generation)
+                continue
 
             for action in actions:
                 if action.get("type") == "CREATE_TRIP" and not trip:
@@ -1290,6 +1495,20 @@ async def websocket_new_chat(
                                 image_data=msg.get("image_data"),
                             )
                         pending_messages = []
+
+                        if ai_session_id:
+                            try:
+                                from ai_engine.conversation.redis_memory import get_session_manager
+                                _turn_manager = await get_session_manager()
+                                _turn_state = await _turn_manager.load(ai_session_id)
+                                if _turn_state:
+                                    _turn_state.trip_id = trip.trip_id
+                                    await _turn_manager.save(_turn_state)
+                            except Exception as turn_err:
+                                logger.warning(
+                                    "[ChatRoutes] Failed to link AI session to created trip: %s",
+                                    turn_err,
+                                )
 
                         # ── Persist image features if available ──────────────
                         if image_features_from_result and isinstance(image_features_from_result, dict):
@@ -1337,6 +1556,7 @@ async def websocket_new_chat(
                         await manager.send(ws_key, build_event(
                             ChatEventType.TRIP_CREATED,
                             sequence=_new_seq,
+                            response_id=turn_id,
                             data={
                                 "trip_id": trip.trip_id,
                                 "itinerary_id": created["itinerary"].itinerary_id,
@@ -1390,17 +1610,37 @@ async def websocket_new_chat(
                 )
                 await db.commit()
 
+            if ai_session_id:
+                try:
+                    from ai_engine.conversation.redis_memory import get_session_manager
+                    _turn_manager = await get_session_manager()
+                    _turn_state = await _turn_manager.load(ai_session_id)
+                    if _turn_state and turn_id in _turn_state.processed_turns:
+                        _turn_state.processed_turns[turn_id]["persisted"] = True
+                        await _turn_manager.save(_turn_state)
+                        if conversation:
+                            await svc.save_state_snapshot(conversation.conversation_id, _turn_state)
+                            await db.commit()
+                        await _turn_manager.release_turn_processing(user_id, turn_id)
+                except Exception as turn_err:
+                    logger.warning(
+                        "[ChatRoutes] Could not mark new-chat turn persisted: %s",
+                        turn_err,
+                    )
+
             if updated_actions:
                 _new_seq += 1
                 await manager.send(ws_key, build_event(
                     ChatEventType.ACTIONS_APPLIED,
                     sequence=_new_seq,
+                    response_id=turn_id,
                     data={"actions": updated_actions},
                 ), generation=connection_generation)
                 _new_seq += 1
                 await manager.send(ws_key, build_event(
                     ChatEventType.ITINERARY_UPDATED,
                     sequence=_new_seq,
+                    response_id=turn_id,
                 ), generation=connection_generation)
 
             # ── Skip RESPONSE_COMPLETED if stream failed ─────────────────
@@ -1417,6 +1657,7 @@ async def websocket_new_chat(
             await manager.send(ws_key, build_event(
                 ChatEventType.RESPONSE_COMPLETED,
                 sequence=_new_seq,
+                response_id=turn_id,
                 data={
                     "status": "ok",
                     "segments": response_segments_new,
@@ -1559,6 +1800,9 @@ async def websocket_chat(
                 continue
             
             user_text = data.get("message", "").strip()
+            turn_id = data.get("turn_id")
+            if not isinstance(turn_id, str) or not turn_id or len(turn_id) > 128:
+                turn_id = str(uuid.uuid4())
             
             # Extract image data if present
             image_bytes = None
@@ -1588,6 +1832,7 @@ async def websocket_chat(
                     image_bytes=image_bytes,
                     image_data=raw_image_data,
                     connection_generation=connection_generation,
+                    turn_id=turn_id,
                 )
 
     except WebSocketDisconnect:

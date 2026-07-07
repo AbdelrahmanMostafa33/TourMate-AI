@@ -1,7 +1,7 @@
 """
 Flight Selection Agent — conversational flight search and selection.
 
-Integrates with the existing Amadeus client for flight search.
+Uses Duffel for flight search and place lookup.
 This agent does NOT handle payment — it only handles the conversational
 flow of searching and selecting flights.  Payment is managed by the
 Flutter client via the existing REST API endpoints.
@@ -40,7 +40,7 @@ class FlightLocationNotFound(ValueError):
 
 
 def _build_city_to_iata_map() -> dict[str, str]:
-    """Local IATA code map used as a fallback before calling Amadeus."""
+    """Local IATA code map used before calling Duffel."""
     return {
         "cairo": "CAI",
         "istanbul": "IST",
@@ -74,24 +74,25 @@ def resolve_city_to_iata(city_name: str) -> str | None:
     """Resolve a city name to an IATA code.
 
     First checks the local dictionary, then falls back to the
-    Amadeus API. Returns None when no airport matches and raises
+    Duffel API. Returns None when no airport matches and raises
     FlightSearchUnavailable when the provider cannot be reached.
     """
     lower = city_name.lower().strip()
     if lower in _CITY_TO_IATA:
         return _CITY_TO_IATA[lower]
 
-    # Fallback: try Amadeus autocomplete
+    # Fallback: look up a city / airport through Duffel.
     try:
-        from app.external.amadeus_client import amadeus_client
-        raw_results = amadeus_client.search_cities(city_name, max_results=3)
+        from app.external.duffel_client import duffel_client
+        raw_results = duffel_client.search_places(city_name, max_results=5)
+        raw_results.sort(key=lambda item: item.get("type") != "city")
         for raw in raw_results:
-            iata = raw.get("iataCode", "")
+            iata = raw.get("iata_code") or raw.get("iataCode", "")
             if iata:
                 return iata
     except Exception as exc:
         logger.warning(
-            "[FlightAgent] Amadeus city resolution failed for '%s': %s",
+            "[FlightAgent] Duffel city resolution failed for '%s': %s",
             city_name, exc,
         )
         raise FlightSearchUnavailable("Airport lookup is temporarily unavailable") from exc
@@ -109,7 +110,7 @@ async def search_flights_for_trip(
 ) -> list[dict]:
     """Search for flights between two cities.
 
-    Resolves city names to IATA codes, then searches via Amadeus.
+    Resolves city names to IATA codes, then searches via Duffel.
     Returns a list of flight offer dicts with human-readable formatting.
 
     Args:
@@ -143,10 +144,10 @@ async def search_flights_for_trip(
         from datetime import timedelta
         departure_date = (datetime.now() + timedelta(days=30)).strftime("%Y-%m-%d")
 
-    # Search via Amadeus
+    # Search via Duffel
     try:
-        from app.external.amadeus_client import amadeus_client
-        raw_offers = amadeus_client.search_flights(
+        from app.external.duffel_client import duffel_client
+        raw_offers = duffel_client.search_flights(
             origin=origin_iata,
             destination=dest_iata,
             departure_date=departure_date,
@@ -160,11 +161,11 @@ async def search_flights_for_trip(
         raise FlightSearchUnavailable("Flight search provider failed") from exc
 
     if not raw_offers:
-        logger.info("[FlightAgent] search_flights_for_trip — raw_offers is empty (got %d from Amadeus)", len(raw_offers) if raw_offers else 0)
+        logger.info("[FlightAgent] Duffel returned no flight offers")
         return []
 
     logger.info(
-        "[FlightAgent] search_flights_for_trip — got %d raw offers from Amadeus. First offer type=%s, keys=%s",
+        "[FlightAgent] search_flights_for_trip — got %d raw offers from Duffel. First offer type=%s, keys=%s",
         len(raw_offers),
         type(raw_offers[0]).__name__ if raw_offers else "N/A",
         list(raw_offers[0].keys())[:20] if raw_offers and isinstance(raw_offers[0], dict) else "N/A",
@@ -195,12 +196,11 @@ async def search_flights_for_trip(
 
 
 def _parse_offer(offer: dict, idx: int) -> dict:
-    """Parse a raw Amadeus offer dict into a clean format for display.
+    """Parse a Duffel offer (or a legacy saved offer) for the chat UI."""
+    if "slices" in offer and "total_amount" in offer:
+        return _parse_duffel_offer(offer, idx)
 
-    For round-trip offers, ``itineraries[0]`` is the outbound (departure) and
-    ``itineraries[1]`` is the inbound (return).  Only the outbound is shown
-    in the primary fields; the return is stored in ``return_segments``.
-    """
+    # Keep parsing old saved offers so existing chat history still renders.
     airline_code = offer["validatingAirlineCodes"][0]
     itinerary = offer["itineraries"][0]
     segment = itinerary["segments"][0]
@@ -248,16 +248,8 @@ def _parse_offer(offer: dict, idx: int) -> dict:
     currency = offer["price"]["currency"]
     price_per_adult = float(offer["price"]["base"])
 
-    # Try to get airline name from Amadeus reference data
+    # Legacy offers only contain the airline code; don't call the retired API.
     airline_name = airline_code
-    try:
-        from app.external.amadeus_client import amadeus_client
-        response = amadeus_client._client.reference_data.airlines.get(
-            airlineCodes=airline_code
-        )
-        airline_name = response.data[0]["businessName"]
-    except Exception:
-        pass
 
     # Format datetimes for display
     depart_formatted = departure_at.strftime("%b %d, %H:%M")
@@ -300,6 +292,99 @@ def _parse_offer(offer: dict, idx: int) -> dict:
     )
 
     return result
+
+
+def _parse_duffel_offer(offer: dict, idx: int) -> dict:
+    """Convert a Duffel offer into the chat's provider-neutral card fields."""
+    slices = offer.get("slices") or []
+    if not slices or not slices[0].get("segments"):
+        raise ValueError("Duffel offer is missing outbound segments")
+
+    outbound = slices[0]
+    segments = outbound["segments"]
+    first_segment = segments[0]
+    last_segment = segments[-1]
+    carrier = (
+        first_segment.get("operating_carrier")
+        or first_segment.get("marketing_carrier")
+        or offer.get("owner")
+        or {}
+    )
+    airline_code = carrier.get("iata_code") or "ZZ"
+    airline_name = carrier.get("name") or airline_code
+    flight_number = (
+        first_segment.get("marketing_carrier_flight_number")
+        or first_segment.get("operating_carrier_flight_number")
+        or airline_code
+    )
+
+    def parse_datetime(value: str) -> datetime:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+    departure_at = parse_datetime(first_segment["departing_at"])
+    arrival_at = parse_datetime(last_segment["arriving_at"])
+    origin_iata = (first_segment.get("origin") or {}).get("iata_code", "")
+    destination_iata = (last_segment.get("destination") or {}).get("iata_code", "")
+
+    passengers = first_segment.get("passengers") or []
+    cabin_class = "economy"
+    if passengers and isinstance(passengers[0], dict):
+        cabin_class = passengers[0].get("cabin_class") or cabin_class
+
+    total_price = float(offer.get("total_amount", 0))
+    currency = offer.get("total_currency", "USD")
+    passenger_count = max(1, len(offer.get("passengers") or []))
+    base_amount = offer.get("base_amount")
+    price_per_adult = (
+        float(base_amount) if base_amount is not None else total_price / passenger_count
+    )
+
+    return_segments: list[dict] = []
+    if len(slices) > 1:
+        for return_segment in slices[1].get("segments") or []:
+            return_carrier = (
+                return_segment.get("operating_carrier")
+                or return_segment.get("marketing_carrier")
+                or {}
+            )
+            return_departure = parse_datetime(return_segment["departing_at"])
+            return_arrival = parse_datetime(return_segment["arriving_at"])
+            return_segments.append({
+                "airline_code": return_carrier.get("iata_code", "ZZ"),
+                "flight_number": (
+                    return_segment.get("marketing_carrier_flight_number")
+                    or return_segment.get("operating_carrier_flight_number")
+                    or ""
+                ),
+                "origin_iata": (return_segment.get("origin") or {}).get("iata_code", ""),
+                "destination_iata": (return_segment.get("destination") or {}).get("iata_code", ""),
+                "departure_at": return_departure.isoformat(),
+                "arrival_at": return_arrival.isoformat(),
+                "departure_at_formatted": return_departure.strftime("%b %d, %H:%M"),
+                "arrival_at_formatted": return_arrival.strftime("%b %d, %H:%M"),
+                "duration": return_segment.get("duration", ""),
+            })
+
+    return {
+        "offer_index": idx,
+        "airline_code": airline_code,
+        "airline_name": airline_name,
+        "flight_number": flight_number,
+        "origin_iata": origin_iata,
+        "destination_iata": destination_iata,
+        "departure_at": departure_at.isoformat(),
+        "arrival_at": arrival_at.isoformat(),
+        "departure_at_formatted": departure_at.strftime("%b %d, %H:%M"),
+        "arrival_at_formatted": arrival_at.strftime("%b %d, %H:%M"),
+        "cabin_class": cabin_class,
+        "total_price": total_price,
+        "currency": currency,
+        "price_per_adult": price_per_adult,
+        "stops": max(0, len(segments) - 1),
+        "duration": outbound.get("duration") or first_segment.get("duration", ""),
+        "return_segments": return_segments,
+        "raw_offer": offer,
+    }
 
 
 # ── Flight Display Formatting ───────────────────────────────────────────────

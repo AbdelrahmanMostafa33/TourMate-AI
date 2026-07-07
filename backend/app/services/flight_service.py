@@ -1,18 +1,18 @@
 """
-Flight Service — Amadeus flight booking simulation.
+Flight Service — Duffel flight search and booking.
 
 Reuses the existing ``Booking`` table (``booking_type=flight``,
-``provider=amadeus``) to store flight bookings.  Flight-specific data is
+``provider=duffel``) to store flight bookings.  Flight-specific data is
 stored in the ``raw_response`` JSON column so no new tables are needed.
 
 Flow:
-  1. ``search_cities()``              → Amadeus API city/airport autocomplete → parsed list
+  1. ``search_cities()``              → Duffel place suggestions → parsed list
   2. ``resolve_city_to_iata()``       → single city name → IATA code
-  3. ``search_flights()``             → Amadeus API flight offers search → parsed offers
+  3. ``search_flights()``             → Duffel flight offers search → parsed offers
   4. ``smart_search()``               → resolve city names + search (all-in-one)
   5. ``get_trip_context()``           → trip data → pre-filled search suggestions
   6. ``initiate_flight_booking()``    → price offer + Stripe PaymentIntent (no DB save)
-  7. ``confirm_flight_booking()``     → verify Stripe + book via Amadeus → Booking + Payment + Receipt
+  7. ``confirm_flight_booking()``     → verify Stripe + book via Duffel → Booking + Payment + Receipt
   8. ``cancel_flight_booking()``      → status transition to cancelled
 
 All service methods follow the same async patterns as ``BookingService``:
@@ -27,6 +27,7 @@ import random
 import string
 import logging
 from datetime import datetime
+from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -54,7 +55,7 @@ from app.models.enums import (
     PaymentStatus,
 )
 from app.models.booking import Booking, Payment, Receipt
-from app.external.amadeus_client import amadeus_client
+from app.external.duffel_client import duffel_client
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +80,17 @@ def _generate_confirmation_number() -> str:
 
 
 _IATA_RE = re.compile(r"^[A-Z]{3}$")
+_ZERO_DECIMAL_CURRENCIES = {
+    "BIF", "CLP", "DJF", "GNF", "JPY", "KMF", "KRW", "MGA", "PYG",
+    "RWF", "VND", "VUV", "XAF", "XOF", "XPF",
+}
+
+
+def stripe_amount_in_minor_units(amount: str | float, currency: str) -> int:
+    """Convert a provider amount into Stripe's smallest currency unit."""
+    exponent = 0 if currency.upper() in _ZERO_DECIMAL_CURRENCIES else 2
+    factor = Decimal(10) ** exponent
+    return int((Decimal(str(amount)) * factor).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
 def _looks_like_iata_code(s: str) -> bool:
@@ -87,14 +99,19 @@ def _looks_like_iata_code(s: str) -> bool:
 
 
 def _parse_city_result(raw: dict) -> CitySearchResult:
-    """Parse a single raw Amadeus location dict into a ``CitySearchResult``."""
-    addr = raw.get("address", {})
+    """Parse a Duffel place suggestion into a ``CitySearchResult``."""
+    country_obj = raw.get("country")
+    country = raw.get("iata_country_code") or (
+        country_obj.get("name", "") if isinstance(country_obj, dict) else ""
+    )
+    place_type = (raw.get("type") or "airport").upper()
+    name = raw.get("name", "")
     return CitySearchResult(
-        iata_code=raw.get("iataCode", ""),
-        city_name=addr.get("cityName", raw.get("name", "")),
-        airport_name=raw.get("name") if raw.get("subType") == "AIRPORT" else None,
-        country_name=addr.get("countryName", ""),
-        sub_type=raw.get("subType", "CITY"),
+        iata_code=raw.get("iata_code") or raw.get("iataCode", ""),
+        city_name=raw.get("city_name") or name,
+        airport_name=name if place_type == "AIRPORT" else None,
+        country_name=country,
+        sub_type=place_type,
     )
 
 
@@ -115,34 +132,54 @@ CITY_TO_IATA = {
     "miami": "MIA",
 }
 class FlightService:
-    """Business logic for flight booking simulation via Amadeus."""
+    """Business logic for flight search and booking via Duffel."""
 
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
 
+    def refresh_offer(self, raw_offer: dict) -> tuple[dict, FlightOfferItem]:
+        """Reload a Duffel offer and return its validated display summary.
+
+        The client only sends an offer ID. Prices and itinerary data are read
+        again from Duffel so a stale or client-edited quote cannot be charged.
+        The current traveler form supports one adult, so reject other offers
+        before creating a Stripe PaymentIntent.
+        """
+        offer_id = raw_offer.get("id") if isinstance(raw_offer, dict) else None
+        if not offer_id:
+            raise ValueError("The selected flight offer is missing its Duffel ID")
+
+        offer = duffel_client.get_offer(str(offer_id))
+        passengers = offer.get("passengers") or []
+        if len(passengers) != 1:
+            raise ValueError("Flight checkout currently supports one adult passenger")
+
+        summary = self._parse_offer(offer, 0)
+        if summary.total_price <= 0 or not summary.currency:
+            raise ValueError("Duffel returned an invalid flight price")
+        return offer, summary
+
     # ── public helpers (used by router) ───────────────────────────────────────
 
     def resolve_city_to_iata(self, city_name: str) -> CitySearchResult:
-    # 1- dictionary
-     lower = city_name.lower().strip()
-     if lower in CITY_TO_IATA:
-        iata = CITY_TO_IATA[lower]
-        return CitySearchResult(
-            iata_code=iata,
-            city_name=city_name,
-            airport_name=None,
-            country_name="",
-            sub_type="AIRPORT"
-        )
-    
-    # 2- Amadeus
-     raw_results = amadeus_client.search_cities(city_name, max_results=5)
-     for raw in raw_results:
-        iata = raw.get("iataCode", "")
-        if iata:
-            return _parse_city_result(raw)
-    
-     raise ValueError(f"Could not resolve city name '{city_name}' to an IATA code")
+        """Resolve a city name through a local map or Duffel place suggestions."""
+        lower = city_name.lower().strip()
+        if lower in CITY_TO_IATA:
+            return CitySearchResult(
+                iata_code=CITY_TO_IATA[lower],
+                city_name=city_name,
+                airport_name=None,
+                country_name="",
+                sub_type="CITY",
+            )
+
+        raw_results = duffel_client.search_places(city_name, max_results=5)
+        raw_results.sort(key=lambda item: item.get("type") != "city")
+        for raw in raw_results:
+            if raw.get("iata_code") or raw.get("iataCode"):
+                return _parse_city_result(raw)
+
+        raise ValueError(f"Could not resolve city name '{city_name}' to an IATA code")
 
     # ── search_cities ─────────────────────────────────────────────────────────
 
@@ -154,13 +191,17 @@ class FlightService:
             max_results: Max results to return.
 
         Returns:
-            A list of ``CitySearchResult`` objects sorted by Amadeus relevance.
+            A list of ``CitySearchResult`` objects returned by Duffel.
 
         Raises:
-            ValueError: If the Amadeus API call fails.
+            ValueError: If the Duffel API call fails.
         """
-        raw_results = amadeus_client.search_cities(query, max_results=max_results)
-        return [_parse_city_result(r) for r in raw_results if r.get("iataCode")]
+        raw_results = duffel_client.search_places(query, max_results=max_results)
+        return [
+            _parse_city_result(raw)
+            for raw in raw_results
+            if raw.get("iata_code") or raw.get("iataCode")
+        ]
 
     # ── search_flights ────────────────────────────────────────────────────────
 
@@ -169,7 +210,7 @@ class FlightService:
 
         ``origin`` and ``destination`` in the request are auto-resolved:
         if they look like city names (not 3-letter IATA codes), they will
-        be converted to IATA codes via the Amadeus locations API before
+        be converted to IATA codes via Duffel place suggestions before
         the flight search.
 
         **Round-trip default**: If ``return_date`` is not provided and ``trip_id``
@@ -184,7 +225,7 @@ class FlightService:
             A list of parsed ``FlightOfferItem`` objects.
 
         Raises:
-            ValueError: If the Amadeus API call fails or a city name cannot
+            ValueError: If the Duffel API call fails or a city name cannot
                        be resolved.
         """
         # ── Auto-resolve city names to IATA codes ──
@@ -228,7 +269,7 @@ class FlightService:
                     exc,
                 )
 
-        raw_offers = amadeus_client.search_flights(
+        raw_offers = duffel_client.search_flights(
             origin=origin_iata,
             destination=dest_iata,
             departure_date=data.departure_date.isoformat(),
@@ -240,26 +281,10 @@ class FlightService:
         if not raw_offers:
             return []
 
-        # Amadeus airline codes → name mapping (built-in via SDK)
-        airline_names: dict[str, str] = {}
-        try:
-            # The SDK provides a reference data API for airline codes
-            response = amadeus_client._client.reference_data.airlines.get(
-                airlineCodes=",".join(
-                    o.get("validatingAirlineCodes", [""])[0]
-                    for o in raw_offers if o.get("validatingAirlineCodes")
-                )
-            )
-            for airline in response.data:
-                airline_names[airline.get("iataCode", "")] = airline.get("businessName", "")
-        except Exception:
-            # Fallback: use IATA code as name if lookup fails
-            pass
-
         items: list[FlightOfferItem] = []
         for idx, offer in enumerate(raw_offers):
             try:
-                item = self._parse_offer(offer, idx, airline_names)
+                item = self._parse_offer(offer, idx)
                 items.append(item)
             except (KeyError, IndexError, ValueError, TypeError) as exc:
                 logger.warning(
@@ -359,7 +384,7 @@ class FlightService:
             try:
                 resolved = self.resolve_city_to_iata(home_city)
                 home_iata = resolved.iata_code
-            except ValueError:
+            except (ValueError, DuffelAPIError):
                 pass  # Nice-to-have, not critical
 
         # ── Resolve destination city → IATA ──
@@ -368,7 +393,7 @@ class FlightService:
             try:
                 resolved = self.resolve_city_to_iata(trip.destination)
                 dest_iata = resolved.iata_code
-            except ValueError:
+            except (ValueError, DuffelAPIError):
                 pass  # Nice-to-have, not critical
 
         return TripFlightContext(
@@ -389,126 +414,58 @@ class FlightService:
         self,
         data: FlightBookInitiateRequest,
     ) -> FlightBookInitiateResponse:
-        """Initiate a flight booking — price the raw offer and create a Stripe PaymentIntent.
-
-        Accepts the ``raw_offer`` dict directly from search results.  Prices
-        the flight via Amadeus, creates a Stripe PaymentIntent with
-        ``automatic_payment_methods`` enabled, and returns the parsed
-        ``priced_offer`` (Flutter stores this and sends it back in confirm).
-
-        Does NOT touch the database — the actual booking happens in
-        ``confirm_flight_booking()`` after Stripe confirms payment.
-
-        Args:
-            data: Initiate request (raw_offer + trip_id).
-
-        Returns:
-            A ``FlightBookInitiateResponse`` with ``client_secret`` for
-            Flutter's Stripe Payment Sheet, the parsed ``priced_offer``
-            (needed for the confirm step), and flight summary fields.
-
-        Raises:
-            ValueError: If parsing the offer fails.
-        """
-        # 1. Price the offer via Amadeus (has fallback internally)
-        priced_offer = amadeus_client.price_flight(data.raw_offer)
-
-        # 2. Parse from priced offer (handle both wrapped and unwrapped structure)
-        if "flightOffers" in priced_offer:
-            flight_offer = priced_offer["flightOffers"][0]
-        else:
-            flight_offer = priced_offer
-
-        total_price = float(flight_offer["price"]["total"])
-        currency = flight_offer["price"]["currency"]
-        segment = flight_offer["itineraries"][0]["segments"][0]
-        last_segment = flight_offer["itineraries"][0]["segments"][-1]
-        origin = segment["departure"]["iataCode"]
-        destination = last_segment["arrival"]["iataCode"]
-        departure_at = datetime.fromisoformat(segment["departure"]["at"].replace("Z", "+00:00"))
-        arrival_at = datetime.fromisoformat(last_segment["arrival"]["at"].replace("Z", "+00:00"))
-        airline_code = flight_offer["validatingAirlineCodes"][0]
-        flight_number = f"{segment['carrierCode']}{segment['number']}"
-        cabin_class = flight_offer["travelerPricings"][0]["fareDetailsBySegment"][0]["cabin"]
-
-        # 3. Get airline name from Amadeus reference data
-        airline_name = airline_code
-        try:
-            r = amadeus_client._client.reference_data.airlines.get(
-                airlineCodes=airline_code
-            )
-            airline_name = r.data[0]["businessName"]
-        except Exception:
-            pass
-
-        # 4. Create Stripe PaymentIntent
-        import stripe
+        """Refresh a Duffel quote and create a Stripe PaymentIntent."""
         from app.core.config import settings
+        if not settings.STRIPE_SECRET_KEY:
+            raise ValueError("Stripe test credentials are not configured")
+
+        flight_offer, summary = self.refresh_offer(data.raw_offer)
+
+        import stripe
         stripe.api_key = settings.STRIPE_SECRET_KEY
         stripe.api_version = "2026-06-24.dahlia"
 
         intent = stripe.PaymentIntent.create(
-            amount=int(total_price * 100),
-            currency=currency.lower(),
+            amount=stripe_amount_in_minor_units(summary.total_price, summary.currency),
+            currency=summary.currency.lower(),
             automatic_payment_methods={"enabled": True},
             metadata={
                 "trip_id": data.trip_id,
-                "origin": origin,
-                "destination": destination,
-                "flight_number": flight_number,
+                "origin": summary.origin_iata,
+                "destination": summary.destination_iata,
+                "flight_number": summary.flight_number,
+                "flight_offer_id": flight_offer["id"],
+                "flight_amount": flight_offer["total_amount"],
+                "flight_currency": flight_offer["total_currency"],
             },
         )
 
-        # 5. Do NOT touch DB
-        # 6. Return response with priced_offer for Flutter to keep
         logger.info(
-            "[FlightService] Initiated flight booking (flight=%s, cost=%.2f %s, stripe_pi=%s)",
-            flight_number, total_price, currency, intent["id"],
+            "[FlightService] Initiated Duffel booking (flight=%s, cost=%.2f %s, stripe_pi=%s)",
+            summary.flight_number, summary.total_price, summary.currency, intent["id"],
         )
 
         return FlightBookInitiateResponse(
             client_secret=intent["client_secret"],
             payment_intent_id=intent["id"],
             priced_offer=flight_offer,
-            amount=total_price,
-            currency=currency,
-            origin_iata=origin,
-            destination_iata=destination,
-            departure_at=departure_at,
-            arrival_at=arrival_at,
-            airline_name=airline_name,
-            flight_number=flight_number,
-            cabin_class=cabin_class,
+            amount=summary.total_price,
+            currency=summary.currency,
+            origin_iata=summary.origin_iata,
+            destination_iata=summary.destination_iata,
+            departure_at=summary.departure_at,
+            arrival_at=summary.arrival_at,
+            airline_name=summary.airline_name,
+            flight_number=summary.flight_number,
+            cabin_class=summary.cabin_class,
         )
-
-    # ── confirm_flight_booking ────────────────────────────────────────────────
 
     async def confirm_flight_booking(
         self,
         user_id: str,
         data: FlightBookConfirmRequest,
     ) -> Booking:
-        """Confirm a flight booking after Stripe payment succeeded.
-
-        Verifies the Stripe PaymentIntent status is ``succeeded``, calls
-        Amadeus to create the order with the ``priced_offer`` from the client,
-        then creates Booking + Payment + Receipt records.  Nothing is saved
-        to the DB unless BOTH Stripe and Amadeus succeed.
-
-        Args:
-            user_id: The authenticated user.
-            data:    Confirm request with payment_intent_id, priced_offer,
-                     and traveler info.
-
-        Returns:
-            The created ``Booking`` ORM object (not yet committed).
-
-        Raises:
-            ValueError: If Stripe payment failed or Amadeus booking fails
-                       (with special "PAYMENT_RECEIVED_BOOKING_FAILED" message
-                       so the router can return a 402).
-        """
-        # ── 1. Verify Stripe PaymentIntent ──
+        """Confirm Stripe payment, create a Duffel order, then save records."""
         import stripe
         from app.core.config import settings
         stripe.api_key = settings.STRIPE_SECRET_KEY
@@ -518,109 +475,111 @@ class FlightService:
         if intent.status != "succeeded":
             raise ValueError("Payment not completed")
 
-        # ── 2. Use the priced_offer from the client (Flutter stored it) ──
-        priced_offer = data.priced_offer
-
-        # ── 3. Build traveler dict in Amadeus format ──
-        traveler = {
-            "id": "1",
-            "dateOfBirth": data.traveler_date_of_birth.isoformat(),
-            "gender": data.traveler_gender,
-            "name": {
-                "firstName": data.traveler_first_name,
-                "lastName": data.traveler_last_name,
-            },
-            "contact": {
-                "emailAddress": data.traveler_email,
-                "phones": [
-                    {
-                        "number": data.traveler_phone,
-                        "deviceType": "MOBILE",
-                        "countryCallingCode": "20",
-                    },
-                ],
-            },
-            "documents": [],
-        }
-
-        # ── 4. Call Amadeus Create Order ──
         try:
-            order = amadeus_client.book_flight(priced_offer, traveler)
-            amadeus_order_id = order.get("id", "UNKNOWN")
-        except Exception:
-            raise ValueError("PAYMENT_RECEIVED_BOOKING_FAILED")
+            offer, summary = self.refresh_offer(data.priced_offer)
+            metadata = intent.get("metadata", {}) if hasattr(intent, "get") else intent.metadata
+            expected_offer_id = metadata.get("flight_offer_id")
+            expected_amount = metadata.get("flight_amount")
+            expected_currency = metadata.get("flight_currency")
+            if (
+                expected_offer_id != offer["id"]
+                or expected_amount is None
+                or expected_currency != summary.currency
+                or Decimal(str(expected_amount)) != Decimal(str(offer["total_amount"]))
+            ):
+                raise ValueError("The flight offer changed after payment was started")
 
-        # ── 5. Parse flight details from priced_offer ──
-        if "flightOffers" in priced_offer:
-            flight_offer = priced_offer["flightOffers"][0]
-        else:
-            flight_offer = priced_offer
-
-        total_price = float(flight_offer["price"]["total"])
-        currency = flight_offer["price"]["currency"]
-        segment = flight_offer["itineraries"][0]["segments"][0]
-        last_segment = flight_offer["itineraries"][0]["segments"][-1]
-        origin = segment["departure"]["iataCode"]
-        destination = last_segment["arrival"]["iataCode"]
-        departure_at = datetime.fromisoformat(segment["departure"]["at"].replace("Z", "+00:00"))
-        arrival_at = datetime.fromisoformat(last_segment["arrival"]["at"].replace("Z", "+00:00"))
-        airline_code = flight_offer["validatingAirlineCodes"][0]
-        flight_number = f"{segment['carrierCode']}{segment['number']}"
-        cabin_class = flight_offer["travelerPricings"][0]["fareDetailsBySegment"][0]["cabin"]
-
-        # Airline name via Amadeus reference data
-        try:
-            response = amadeus_client._client.reference_data.airlines.get(
-                airlineCodes=airline_code
+            offer_passenger = (offer.get("passengers") or [])[0]
+            passenger = {
+                "id": offer_passenger["id"],
+                "title": "mr" if data.traveler_gender == "MALE" else "ms",
+                "given_name": data.traveler_first_name.strip(),
+                "family_name": data.traveler_last_name.strip(),
+                "gender": "m" if data.traveler_gender == "MALE" else "f",
+                "born_on": data.traveler_date_of_birth.isoformat(),
+                "email": data.traveler_email.strip(),
+                "phone_number": data.traveler_phone.strip(),
+            }
+            order = duffel_client.create_order(
+                offer_id=offer["id"],
+                passengers=[passenger],
+                currency=summary.currency,
+                amount=str(offer["total_amount"]),
             )
-            airline_name = response.data[0]["businessName"]
-        except Exception:
-            airline_name = airline_code
+        except Exception as exc:
+            try:
+                stripe.Refund.create(payment_intent=data.payment_intent_id)
+                refund_code = "PAYMENT_RECEIVED_BOOKING_FAILED"
+            except Exception as refund_exc:
+                logger.error(
+                    "[FlightService] Duffel booking failed and Stripe refund failed (%s)",
+                    type(refund_exc).__name__,
+                )
+                refund_code = "PAYMENT_RECEIVED_BOOKING_FAILED_REFUND_PENDING"
+            logger.warning(
+                "[FlightService] Duffel order creation failed after Stripe success (%s); refund=%s",
+                type(exc).__name__, refund_code,
+            )
+            raise ValueError(refund_code) from exc
 
-        # ── 6. Generate IDs ──
+        order_id = order.get("id")
+        if not order_id:
+            # Duffel must return an order reference before we can safely
+            # represent the booking as confirmed.
+            try:
+                stripe.Refund.create(payment_intent=data.payment_intent_id)
+                refund_code = "PAYMENT_RECEIVED_BOOKING_FAILED"
+            except Exception as refund_exc:
+                logger.error(
+                    "[FlightService] Stripe refund failed after invalid Duffel order response (%s)",
+                    type(refund_exc).__name__,
+                )
+                refund_code = "PAYMENT_RECEIVED_BOOKING_FAILED_REFUND_PENDING"
+            raise ValueError(refund_code)
+
         booking_id = _generate_flight_booking_id()
-        confirmation_number = _generate_confirmation_number()
+        confirmation_number = order.get("booking_reference") or _generate_confirmation_number()
         payment_id = "PAY-" + "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
         receipt_id = "REC-" + "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
         seg1 = "".join(random.choices(string.ascii_uppercase + string.digits, k=4))
         seg2 = "".join(random.choices(string.ascii_uppercase + string.digits, k=4))
         receipt_number = f"RCPT-{seg1}-{seg2}"
 
-        # ── 7. Create Booking ORM ──
         booking = Booking(
             booking_id=booking_id,
             trip_id=data.trip_id,
             user_id=user_id,
             booking_type=BookingType.flight,
-            provider=BookingProvider.amadeus,
-            provider_reference=amadeus_order_id,
+            provider=BookingProvider.duffel,
+            provider_reference=order_id,
             confirmation_number=confirmation_number,
-            start_datetime=departure_at,
-            end_datetime=arrival_at,
-            total_cost=total_price,
-            currency=currency,
+            start_datetime=summary.departure_at,
+            end_datetime=summary.arrival_at,
+            total_cost=summary.total_price,
+            currency=summary.currency,
             status=BookingStatus.confirmed,
             raw_response={
-                "origin_iata": origin,
-                "destination_iata": destination,
-                "airline_code": airline_code,
-                "airline_name": airline_name,
-                "flight_number": flight_number,
-                "cabin_class": cabin_class,
-                "amadeus_order_id": amadeus_order_id,
+                "origin_iata": summary.origin_iata,
+                "destination_iata": summary.destination_iata,
+                "airline_code": summary.airline_code,
+                "airline_name": summary.airline_name,
+                "flight_number": summary.flight_number,
+                "cabin_class": summary.cabin_class,
+                "duffel_order_id": order_id,
+                "duffel_offer_id": offer["id"],
+                "booking_reference": confirmation_number,
                 "stripe_payment_intent_id": data.payment_intent_id,
                 "traveler_name": f"{data.traveler_first_name} {data.traveler_last_name}",
-                "simulated": order.get("simulated", False),
-                "note": "Booked via Amadeus test environment",
+                "provider": "duffel",
+                "test_mode": bool(offer.get("live_mode") is False),
             },
         )
 
-        # ── 8. Create Payment ORM ──
         payment = Payment(
             payment_id=payment_id,
             booking_id=booking_id,
-            amount=total_price,
-            currency=currency,
+            amount=summary.total_price,
+            currency=summary.currency,
             payment_method=PaymentMethod.credit_card,
             provider=PaymentProvider.stripe,
             stripe_payment_intent_id=data.payment_intent_id,
@@ -629,35 +588,27 @@ class FlightService:
             raw_response={
                 "stripe_status": "succeeded",
                 "payment_intent_id": data.payment_intent_id,
+                "duffel_order_id": order_id,
             },
         )
-
-        # ── 9. Create Receipt ORM ──
         receipt = Receipt(
             receipt_id=receipt_id,
             payment_id=payment_id,
             receipt_number=receipt_number,
-            subtotal=total_price,
+            subtotal=summary.total_price,
             tax=0.0,
-            total=total_price,
-            currency=currency,
+            total=summary.total_price,
+            currency=summary.currency,
         )
 
-        # ── 10. Add all to session (don't commit — let router commit) ──
         self.db.add(booking)
         self.db.add(payment)
         self.db.add(receipt)
-
         logger.info(
-            "[FlightService] Confirmed flight booking %s for trip %s "
-            "(airline=%s, flight=%s, cost=%.2f %s, stripe=%s)",
-            booking_id, data.trip_id, airline_code, flight_number,
-            total_price, currency, data.payment_intent_id,
+            "[FlightService] Confirmed Duffel booking %s (order=%s, cost=%.2f %s)",
+            booking_id, order_id, summary.total_price, summary.currency,
         )
-
         return booking
-
-    # ── get_flight_booking ────────────────────────────────────────────────────
 
     async def get_flight_booking(self, booking_id: str) -> Booking | None:
         """Fetch a single flight booking by ID with payment + receipt eager-loaded.
@@ -716,21 +667,88 @@ class FlightService:
         if booking.status == BookingStatus.cancelled:
             raise ValueError(f"Flight booking {booking_id} is already cancelled")
 
+        cancellation: dict = {}
+        refund_result: dict = {"status": "not_applicable"}
+        if (
+            booking.provider == BookingProvider.duffel
+            and booking.status == BookingStatus.confirmed
+            and booking.provider_reference
+            and booking.provider_reference.startswith("ord_")
+        ):
+            try:
+                order = duffel_client.get_order(booking.provider_reference)
+                if "cancel" not in (order.get("available_actions") or []):
+                    raise ValueError("Duffel does not allow this order to be cancelled online")
+
+                cancellation = duffel_client.create_order_cancellation(booking.provider_reference)
+                refund_amount_raw = cancellation.get("refund_amount")
+                refund_currency = cancellation.get("refund_currency")
+                if refund_amount_raw is None:
+                    raise ValueError("Duffel could not determine the cancellation refund")
+                refund_amount = Decimal(str(refund_amount_raw))
+                if (
+                    refund_amount > 0
+                    and booking.currency
+                    and refund_currency
+                    and refund_currency.upper() != booking.currency.upper()
+                ):
+                    raise ValueError("Duffel cancellation refund is in a different currency")
+
+                cancellation_id = cancellation.get("id")
+                if not cancellation_id:
+                    raise ValueError("Duffel returned an invalid cancellation quote")
+                duffel_client.confirm_order_cancellation(cancellation_id)
+
+                if refund_amount > 0 and booking.payment and booking.payment.stripe_payment_intent_id:
+                    import stripe
+                    from app.core.config import settings
+                    stripe.api_key = settings.STRIPE_SECRET_KEY
+                    stripe.api_version = "2026-06-24.dahlia"
+                    try:
+                        stripe.Refund.create(
+                            payment_intent=booking.payment.stripe_payment_intent_id,
+                            amount=stripe_amount_in_minor_units(refund_amount_raw, refund_currency or booking.currency or "USD"),
+                            metadata={"booking_id": booking.booking_id, "duffel_order_id": booking.provider_reference},
+                        )
+                        full_refund = refund_amount >= Decimal(str(booking.payment.amount))
+                        refund_result = {"status": "refunded" if full_refund else "partially_refunded", "amount": str(refund_amount), "currency": refund_currency}
+                        if full_refund:
+                            booking.payment.status = PaymentStatus.refunded
+                    except Exception as exc:
+                        logger.error(
+                            "[FlightService] Duffel order cancelled but Stripe refund failed (%s)",
+                            type(exc).__name__,
+                        )
+                        refund_result = {"status": "pending_review", "amount": str(refund_amount), "currency": refund_currency}
+            except ValueError:
+                raise
+            except DuffelAPIError as exc:
+                raise ValueError(f"Duffel cancellation failed: {exc}") from exc
+
         old_status = booking.status.value
         booking.status = BookingStatus.cancelled
         booking.raw_response = {
             **(booking.raw_response or {}),
             "cancelled_at": datetime.utcnow().isoformat(),
             "cancelled_from": old_status,
+            "duffel_cancellation_id": cancellation.get("id"),
+            "duffel_refund_amount": cancellation.get("refund_amount"),
+            "stripe_refund": refund_result,
         }
 
-        # If there's a linked payment, mark it as refunded
-        if booking.payment:
+        # Legacy simulated bookings retain their previous local refund behavior.
+        if booking.payment and booking.provider != BookingProvider.duffel:
             booking.payment.status = PaymentStatus.refunded
             booking.payment.raw_response = {
                 **(booking.payment.raw_response or {}),
                 "refunded_at": datetime.utcnow().isoformat(),
                 "reason": "booking_cancelled",
+            }
+        elif booking.payment:
+            booking.payment.raw_response = {
+                **(booking.payment.raw_response or {}),
+                "duffel_cancellation_id": cancellation.get("id"),
+                "stripe_refund": refund_result,
             }
 
         logger.info("[FlightService] Cancelled flight booking %s", booking_id)
@@ -742,13 +760,12 @@ class FlightService:
     def _parse_offer(
         offer: dict,
         idx: int,
-        airline_names: dict[str, str],
+        airline_names: dict[str, str] | None = None,
     ) -> FlightOfferItem:
-        """Parse a raw Amadeus offer dict into a ``FlightOfferItem``.
+        """Parse a Duffel offer, retaining legacy saved-offer support."""
+        if "slices" in offer and "total_amount" in offer:
+            return FlightService._parse_duffel_offer(offer, idx)
 
-        Raises ``KeyError`` or ``IndexError`` if the offer structure is
-        malformed.
-        """
         airline_code = offer["validatingAirlineCodes"][0]
         itinerary = offer["itineraries"][0]
         segment = itinerary["segments"][0]
@@ -774,7 +791,7 @@ class FlightService:
         return FlightOfferItem(
             offer_index=idx,
             airline_code=airline_code,
-            airline_name=airline_names.get(airline_code, airline_code),
+            airline_name=(airline_names or {}).get(airline_code, airline_code),
             flight_number=flight_number,
             origin_iata=segment["departure"]["iataCode"],
             destination_iata=segment["arrival"]["iataCode"],
@@ -784,5 +801,55 @@ class FlightService:
             total_price=total_price,
             currency=currency,
             price_per_adult=price_per_adult,
+            raw_offer=offer,
+        )
+
+    @staticmethod
+    def _parse_duffel_offer(offer: dict, idx: int) -> FlightOfferItem:
+        """Parse Duffel's slice/segment offer representation."""
+        slices = offer.get("slices") or []
+        if not slices or not slices[0].get("segments"):
+            raise ValueError("Duffel offer is missing outbound segments")
+
+        segments = slices[0]["segments"]
+        first_segment = segments[0]
+        last_segment = segments[-1]
+        carrier = (
+            first_segment.get("operating_carrier")
+            or first_segment.get("marketing_carrier")
+            or offer.get("owner")
+            or {}
+        )
+
+        def parse_datetime(value: str) -> datetime:
+            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+        passengers = first_segment.get("passengers") or []
+        cabin_class = "economy"
+        if passengers and isinstance(passengers[0], dict):
+            cabin_class = passengers[0].get("cabin_class") or cabin_class
+
+        total_amount = float(offer["total_amount"])
+        passenger_count = max(1, len(offer.get("passengers") or []))
+        base_amount = offer.get("base_amount")
+        return FlightOfferItem(
+            offer_index=idx,
+            airline_code=carrier.get("iata_code") or "ZZ",
+            airline_name=carrier.get("name") or carrier.get("iata_code") or "Unknown",
+            flight_number=(
+                first_segment.get("marketing_carrier_flight_number")
+                or first_segment.get("operating_carrier_flight_number")
+                or ""
+            ),
+            origin_iata=(first_segment.get("origin") or {}).get("iata_code", ""),
+            destination_iata=(last_segment.get("destination") or {}).get("iata_code", ""),
+            departure_at=parse_datetime(first_segment["departing_at"]),
+            arrival_at=parse_datetime(last_segment["arriving_at"]),
+            cabin_class=cabin_class,
+            total_price=total_amount,
+            currency=offer.get("total_currency", "USD"),
+            price_per_adult=(
+                float(base_amount) if base_amount is not None else total_amount / passenger_count
+            ),
             raw_offer=offer,
         )

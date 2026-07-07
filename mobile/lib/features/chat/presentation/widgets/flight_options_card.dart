@@ -354,7 +354,9 @@ class _FlightOfferCard extends StatelessWidget {
                   // ── Trip type / stops / cabin info chips ────────
                   if (_formattedTripType.isNotEmpty || offer.stops != null || offer.cabin != null) ...[
                     const SizedBox(height: Spacing.sm),
-                    Row(
+                    Wrap(
+                      spacing: Spacing.sm,
+                      runSpacing: Spacing.sm,
                       children: [
                         if (_formattedTripType.isNotEmpty)
                           _infoChip(
@@ -363,22 +365,16 @@ class _FlightOfferCard extends StatelessWidget {
                             tm.sapphire,
                           ),
                         if (offer.stops != null)
-                          Padding(
-                            padding: EdgeInsets.only(left: _formattedTripType.isNotEmpty ? Spacing.sm : 0),
-                            child: _infoChip(
-                              offer.stops == 0 ? 'Non-stop' : '${offer.stops} stop${offer.stops! > 1 ? 's' : ''}',
-                              Icons.flight,
-                              tm.sapphire,
-                            ),
+                          _infoChip(
+                            offer.stops == 0 ? 'Non-stop' : '${offer.stops} stop${offer.stops! > 1 ? 's' : ''}',
+                            Icons.flight,
+                            tm.sapphire,
                           ),
                         if (offer.cabin != null && offer.cabin!.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(left: Spacing.sm),
-                            child: _infoChip(
-                              offer.cabin!,
-                              Icons.airline_seat_recline_normal,
-                              tm.sapphire,
-                            ),
+                          _infoChip(
+                            offer.cabin!,
+                            Icons.airline_seat_recline_normal,
+                            tm.sapphire,
                           ),
                       ],
                     ),

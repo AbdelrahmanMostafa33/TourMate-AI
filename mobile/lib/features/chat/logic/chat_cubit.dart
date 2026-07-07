@@ -492,6 +492,7 @@ class ChatCubit extends Cubit<ChatState> {
         // Also reset the card dedup tracker for the new response.
         _processedCardTypes.clear();
         _assembler.onEvent(typed);
+        _emitConnected(isTyping: true);
         break;
 
       case events.TextDeltaEvent():
@@ -510,6 +511,10 @@ class ChatCubit extends Cubit<ChatState> {
       case events.ResponseCompletedEvent():
         // Same finalisation path as legacy DoneEvent.
         _finalizeAssistantMessage();
+        break;
+
+      case events.SessionEvent():
+        // Session metadata is consumed by ChatWebSocketService for retries.
         break;
 
       // ── Shared events ───────────────────────────────────────────

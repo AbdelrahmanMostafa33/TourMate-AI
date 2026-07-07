@@ -15,6 +15,7 @@ import json
 import logging
 from langchain_core.messages import SystemMessage, HumanMessage
 from ai_engine.llm import invoke_with_fallback
+from ai_engine.llm.invoke import ModelUnavailableError
 from ai_engine.graph.state import TripState
 from ai_engine.schemas.planning_schema import ItineraryPlan
 
@@ -124,6 +125,28 @@ def _build_retry_note(last_error: str) -> str:
             f"Each entry is one full day with stops. Use the candidate places "
             f"provided and spread them across ALL {expected} days. "
             f"Double-check your output before submitting."
+        )
+
+    if "unknown candidate ids" in error_lower:
+        return (
+            f"\n\nIMPORTANT: Your previous itinerary used place IDs that were not "
+            f"in the candidate list. Error: {last_error}. "
+            f"Use only the exact `id` values from the provided candidate data. "
+            f"Do not invent or transform IDs."
+        )
+
+    if "every itinerary day must have" in error_lower:
+        return (
+            f"\n\nIMPORTANT: Your previous itinerary had an invalid number of stops "
+            f"on one or more days. Error: {last_error}. Every day must contain "
+            f"2 to 5 stops, using only the provided candidate IDs."
+        )
+
+    if "missing coordinates" in error_lower:
+        return (
+            f"\n\nIMPORTANT: Your previous itinerary selected places without usable "
+            f"coordinates. Error: {last_error}. Choose candidates that have both "
+            f"latitude and longitude, and use their exact IDs."
         )
 
     # Detect empty days
@@ -261,6 +284,11 @@ async def run_planning_agent(state: TripState, on_retry=None) -> TripState:
     if not candidates:
         state["error"] = "Planning Agent received no candidate places from Candidate Scorer"
         return state
+
+    # The planner only sees this ranked pool. Hydration and validation must
+    # use the same pool so an ID from an unranked filtered place cannot bypass
+    # candidate scoring or diversity selection.
+    place_index = {p["id"]: p for p in candidates if p.get("id")}
 
     # Trim place objects to essential planning information.
     trimmed = [_trim_for_prompt(p) for p in candidates]
@@ -400,6 +428,48 @@ Generate the itinerary now.
                     f"{duration_days} entries in the `days` array."
                 )
 
+            invalid_stop_counts = [
+                (day.get("day_number", index + 1), len(day.get("stops", [])))
+                for index, day in enumerate(parsed["days"])
+                if not 2 <= len(day.get("stops", [])) <= 5
+            ]
+            if invalid_stop_counts:
+                details = ", ".join(
+                    f"day {day_number}: {count} stops"
+                    for day_number, count in invalid_stop_counts
+                )
+                raise ValueError(
+                    "Every itinerary day must have 2 to 5 stops; "
+                    f"found {details}."
+                )
+
+            unknown_ids = sorted({
+                stop.get("id", "")
+                for day in parsed["days"]
+                for stop in day.get("stops", [])
+                if stop.get("id") not in place_index
+            })
+            if unknown_ids:
+                raise ValueError(
+                    "Itinerary contains unknown candidate IDs: "
+                    f"{', '.join(unknown_ids)}. Use only the exact candidate IDs."
+                )
+
+            missing_coordinates = sorted({
+                stop["id"]
+                for day in parsed["days"]
+                for stop in day.get("stops", [])
+                if (
+                    place_index[stop["id"]].get("lat") is None
+                    or place_index[stop["id"]].get("lon") is None
+                )
+            })
+            if missing_coordinates:
+                raise ValueError(
+                    "Selected candidates are missing coordinates: "
+                    f"{', '.join(missing_coordinates)}. Choose candidates with coordinates."
+                )
+
             # ── Fix time-of-day ordering within each day ─────────────
             # The LLM sometimes assigns suggested_time_of_day tags in
             # non-chronological order (e.g. Morning → Afternoon → Morning).
@@ -426,6 +496,16 @@ Generate the itinerary now.
                 "[Planner] Attempt %d/%d failed: %s",
                 attempt, max_planner_attempts, last_planner_error,
             )
+            if isinstance(e, ModelUnavailableError):
+                # invoke_with_fallback already retried transient failures and
+                # tried the configured fallback models. A new prompt cannot
+                # make an unavailable provider recover, so stop here.
+                state["error"] = last_planner_error
+                logger.error(
+                    "[Planner] Provider and fallback models are unavailable; "
+                    "skipping the prompt retry"
+                )
+                return state
             # Report retry via the callback if available
             # (distinct from LLM-level retries handled by invoke_with_fallback)
             if on_retry:
@@ -447,9 +527,6 @@ Generate the itinerary now.
     # ---------------------------------------------------------
     # Hydration: reattach full metadata for selected places.
     # ---------------------------------------------------------
-    all_available = state.get("filtered_places") or candidates
-    place_index = {p["id"]: p for p in all_available}
-
     # Enrich itinerary stops — reattach all deterministic fields from the
     # candidate place pool.  The LLM only outputs id, why_recommended,
     # estimated_duration_minutes, and suggested_time_of_day.  Everything
@@ -470,87 +547,6 @@ Generate the itinerary now.
                 # Reattach cuisine_type for restaurants
                 if full.get("cuisine_type"):
                     stop["cuisine_type"] = full["cuisine_type"]
-
-    # ── Post-hydration ID fixup ──────────────────────────────────────────
-    # The LLM sometimes hallucinates UUIDs instead of using the real
-    # place IDs from the candidate pool (e.g. outputs
-    # "1379e966-..." instead of "lo-000DB74A").  When a stop's ID
-    # isn't found in place_index, we do a name-based fallback match
-    # against all available places.  This prevents hallucinated UUIDs
-    # from polluting the DB's place_id column.
-    #
-    # Build a name→place lookup from all_available for the fallback.
-    name_index: dict[str, dict] = {}
-    for p in all_available:
-        pname = (p.get("name") or "").strip().lower()
-        if pname:
-            # Prefer the first occurrence so the match is deterministic
-            name_index.setdefault(pname, p)
-
-    fixed_count = 0
-    for day in itinerary.get("days", []):
-        for stop in day.get("stops", []):
-            stop_id = stop.get("id")
-            if not stop_id or stop_id in place_index:
-                continue  # already valid
-            # Hallucinated ID — try name match
-            stop_name = (stop.get("name") or "").strip().lower()
-            match = name_index.get(stop_name)
-            if match:
-                old_id = stop_id
-                stop["id"] = match["id"]
-                # Reattach all metadata from the match
-                stop["category"] = match.get("category", stop.get("category", ""))
-                stop["sub_category"] = match.get("sub_category", stop.get("sub_category", ""))
-                stop["lat"] = match.get("lat", stop.get("lat", 0.0))
-                stop["lon"] = match.get("lon", stop.get("lon", 0.0))
-                stop["photos"] = match.get("photos", [])[:1]
-                stop["address"] = match.get("address", "")
-                stop["maps_link"] = match.get("maps_link", "")
-                if match.get("cuisine_type"):
-                    stop["cuisine_type"] = match["cuisine_type"]
-                else:
-                    stop.pop("cuisine_type", None)
-                fixed_count += 1
-                logger.info(
-                    "[Planner] Fixed hallucinated stop ID: …%s → %s (name='%s')",
-                    old_id[-8:] if len(old_id) > 8 else old_id,
-                    match["id"],
-                    match.get("name", "?"),
-                )
-            else:
-                logger.warning(
-                    "[Planner] Cannot fix stop ID …%s — no name match in pool for '%s'",
-                    stop_id[-8:] if len(stop_id) > 8 else stop_id,
-                    stop.get("name", "?"),
-                )
-
-    if fixed_count:
-        logger.info(
-            "[Planner] Fixed %d hallucinated stop ID(s) via name match",
-            fixed_count,
-        )
-
-    # ── Remove unresolved stops ─────────────────────────────────────────────
-    # Stops whose ID was hallucinated and could not be fixed by name match
-    # lack lat/lon (the LLM only outputs id/why_recommended/duration/
-    # time_of_day per the schema).  Leaving them in makes the route
-    # optimizer crash with KeyError: 'lat'.  Drop them so the itinerary
-    # only contains resolvable places.
-    unresolved_count = 0
-    for day in itinerary.get("days", []):
-        valid_stops = [
-            stop for stop in day.get("stops", [])
-            if stop.get("lat") is not None and stop.get("lon") is not None
-        ]
-        if len(valid_stops) != len(day.get("stops", [])):
-            unresolved_count += len(day.get("stops", [])) - len(valid_stops)
-            day["stops"] = valid_stops
-    if unresolved_count:
-        logger.warning(
-            "[Planner] Dropped %d unresolved stop(s) missing coordinates",
-            unresolved_count,
-        )
 
     # Store successful itinerary in workflow state.
     # Hotels are NOT enriched here — that's handled by the Hotel Agent.

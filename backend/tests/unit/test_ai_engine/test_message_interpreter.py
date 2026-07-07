@@ -886,10 +886,9 @@ class TestInterpretMessagePlanTripGuard:
         state.itinerary = _make_itinerary()
 
         result = await interpret_message(state, "What can you tell me about this trip?")
-        # During FLIGHT_SELECTION, the plan_trip guard does NOT force plan_trip.
-        # The LLM returned plan_trip, which is preserved because the message
-        # doesn't trigger any flight safety override (no flight/number keywords).
-        assert result.action == "plan_trip"
+        # plan_trip is disallowed during flight selection so the existing
+        # flight workflow cannot be replaced by a new itinerary request.
+        assert result.action == "answer_question"
 
     @pytest.mark.asyncio
     @patch("ai_engine.conversation.message_interpreter.invoke_with_fallback")

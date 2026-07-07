@@ -11,7 +11,6 @@ from the LLM, eliminating manual JSON parsing and markdown fence stripping.
 from __future__ import annotations
 
 import logging
-import re
 from typing import Dict, Any, List, Optional, Literal, Union, Annotated
 
 from pydantic import BaseModel, Field, BeforeValidator
@@ -21,6 +20,10 @@ from ai_engine.llm import invoke_with_fallback
 from ai_engine.conversation.conversation_state import (
     ConversationState,
     ConversationPhase,
+)
+from ai_engine.conversation.action_policy import (
+    apply_action_decision,
+    normalize_action_for_phase,
 )
 from ai_engine.tools.slot_normalizer import normalize_extracted_slots
 from ai_engine.observability import traced
@@ -271,7 +274,8 @@ INTERPRETER_SYSTEM_PROMPT = """You are TourMate AI, a travel planning assistant 
 - Group size: {group_size}
 - Traveler group type: {traveler_group_type}
 - Still missing: {missing_fields}
-- Last question asked about: {last_question_field}
+- Pending question: {last_question_field}
+- Expected answer: {expected_answer_type}
 {itinerary_context}
 
 ## IMPORTANT: Disambiguation
@@ -459,22 +463,8 @@ def _build_extracted_dict(extracted: ExtractedSlots) -> dict:
 
 # ── Main Interpreter Function ───────────────────────────────────────────────
 
-def _contains_calendar_date(text: str) -> bool:
-    months = (
-        "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
-        "jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"
-    )
-    pattern = (
-        rf"\b(?:\d{{4}}-\d{{1,2}}-\d{{1,2}}|"
-        rf"\d{{1,2}}[/-]\d{{1,2}}(?:[/-]\d{{2,4}})?|"
-        rf"(?:{months})\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?|"
-        rf"\d{{1,2}}\s+(?:{months})(?:\s+\d{{4}})?)\b"
-    )
-    return bool(re.search(pattern, text, re.IGNORECASE))
-
-
 @traced(name="message_interpreter", tags=["conversation", "interpreter"], metadata={"component": "message_interpreter"})
-async def interpret_message(state: ConversationState, user_message: str) -> InterpretationResult:
+async def classify_message(state: ConversationState, user_message: str) -> InterpretationResult:
     """Single context-aware LLM call with structured output."""
     slots = state.slots
     missing = slots.missing_required()
@@ -500,6 +490,11 @@ async def interpret_message(state: ConversationState, user_message: str) -> Inte
         traveler_group_type=slots.traveler_group_type or "not yet provided",
         missing_fields=missing_str,
         last_question_field=state.last_question_field or "(first message, no previous question)",
+        expected_answer_type=(
+            state.pending_question.expected_answer.value
+            if state.pending_question
+            else "none"
+        ),
         itinerary_context=itinerary_context,
     )
 
@@ -615,193 +610,25 @@ async def interpret_message(state: ConversationState, user_message: str) -> Inte
             "processing it on my end. Could you please rephrase that?"
         )
 
-    # Safety override: if user is in hotel_selection phase and the LLM
-    # chose something other than select_hotel, check if the message
-    # sounds like they're picking a hotel.
-    if state.phase == ConversationPhase.HOTEL_SELECTION and action != "select_hotel":
-        msg_lower = user_message.lower()
-        hotel_keywords = ["hotel", "pick ", "choose ", "select ", "i'll take",
-                         "i want ", "number ", "first one", "second one", "third one",
-                         "looks good", "go with", "stay at"]
-        if any(kw in msg_lower for kw in hotel_keywords):
-            logger.info(
-                "[Interpreter] Safety override: '%s' → select_hotel (phase=%s, action=%s)",
-                user_message[:60], state.phase.value, action,
-            )
-            action = "select_hotel"
-
-    # Safety override: if user is in flight_selection phase and the LLM
-    # chose something other than flight or approve actions, check if the
-    # message sounds like a flight query.
-    if state.phase == ConversationPhase.FLIGHT_SELECTION and action not in ("search_flights", "select_flight", "approve_itinerary"):
-        msg_lower = user_message.lower()
-        flight_keywords = ["fly", "flight", "from ", "airport", "book", "ticket", "plane", "class"]
-        number_keywords = ["first", "second", "third", "1st", "2nd", "3rd", "pick ", "choose ", "i'll take", "i want ", "number ", "option"]
-        if any(kw in msg_lower for kw in flight_keywords):
-            logger.info(
-                "[Interpreter] Safety override: '%s' → search_flights (phase=%s, action=%s)",
-                user_message[:60], state.phase.value, action,
-            )
-            action = "search_flights"
-        elif any(kw in msg_lower for kw in number_keywords):
-            logger.info(
-                "[Interpreter] Safety override: '%s' → select_flight (phase=%s, action=%s)",
-                user_message[:60], state.phase.value, action,
-            )
-            action = "select_flight"
-
-        # If the user provided a travel_date, round-trip flag, or return_date,
-        # route back to search_flights so _handle_search_flights can use them.
-        if extracted.get("travel_dates") or extracted.get("is_round_trip") is not None or extracted.get("return_date"):
-            logger.info(
-                "[Interpreter] Safety override: '%s' → search_flights (phase=%s)",
-                user_message[:60], state.phase.value,
-            )
-            action = "search_flights"
-
-    # The first flight question may offer the saved home city as a choice.
-    # Resolve short replies deterministically so "yes" means that city and
-    # "somewhere else" asks for a different origin instead of skipping flights.
-    if state.phase == ConversationPhase.FLIGHT_SELECTION and state.last_question_field == "origin_city":
-        msg_lower = user_message.lower().strip().rstrip(".!?")
-        yes_answers = (
-            "yes", "yeah", "yep", "sure", "okay", "ok", "that works", "sounds good",
-            "looks good", "that's fine", "from there",
-        )
-        other_origin_phrases = (
-            "another city", "somewhere else", "different city", "somewhere different",
-            "elsewhere", "other city",
-        )
-        is_affirmative = any(
-            msg_lower == answer or msg_lower.startswith(answer + " ") or msg_lower.startswith(answer + ",")
-            for answer in yes_answers
-        )
-        wants_other_origin = any(phrase in msg_lower for phrase in other_origin_phrases)
-        declines_saved_origin = msg_lower in {"no", "no thanks", "no thank you"}
-        extracted_origin = extracted.get("origin_city")
-        if (
-            (wants_other_origin or declines_saved_origin)
-            and (
-                not extracted_origin
-                or extracted_origin.casefold() == (state.slots.origin_city or "").casefold()
-            )
-        ):
-            state.slots.origin_city = None
-            action = "search_flights"
-        elif extracted_origin:
-            action = "search_flights"
-        elif is_affirmative:
-            if state.slots.origin_city:
-                extracted["origin_city"] = state.slots.origin_city
-            action = "search_flights"
-
-    if (
-        state.phase == ConversationPhase.FLIGHT_SELECTION
-        and state.last_question_field == "destination_city"
-        and extracted.get("destination_city")
-    ):
-        action = "search_flights"
-
-    if state.phase == ConversationPhase.FLIGHT_SELECTION:
-        msg_lower = user_message.lower().strip()
-        retry_phrases = ("try again", "search again", "retry the search", "run it again")
-        new_date_phrases = ("another date", "different date", "change the date")
-        if any(phrase in msg_lower for phrase in retry_phrases):
-            action = "search_flights"
-        elif state.last_question_field == "travel_dates" and any(
-            phrase in msg_lower for phrase in new_date_phrases
-        ):
-            state.slots.travel_dates = None
-            state.slots.return_date = None
-            action = "search_flights"
-
-    if state.phase == ConversationPhase.FLIGHT_SELECTION and state.last_question_field == "return_date_confirmation":
-        msg_lower = user_message.lower().strip().rstrip(".!?")
-        skip_flight_phrases = ("skip flights", "no flights", "go to hotels", "don't need flights")
-        is_skip = any(phrase in msg_lower for phrase in skip_flight_phrases)
-        contains_date = _contains_calendar_date(msg_lower)
-        if not is_skip:
-            if contains_date and extracted.get("return_date"):
-                state.last_question_field = "return_date"
-                action = "search_flights"
-            elif contains_date and extracted.get("travel_dates"):
-                extracted["return_date"] = extracted.pop("travel_dates")
-                state.last_question_field = "return_date"
-                action = "search_flights"
-            elif any(
-                msg_lower == answer or msg_lower.startswith(answer + " ") or msg_lower.startswith(answer + ",")
-                for answer in (
-                    "yes", "yeah", "yep", "sure", "okay", "ok", "that works", "fine",
-                    "looks good", "sounds good", "that's fine", "that is fine", "works for me",
-                )
-            ):
-                extracted["return_date"] = None
-                action = "search_flights"
-            elif msg_lower.startswith("no") or any(
-                phrase in msg_lower for phrase in ("another date", "different date", "come back later", "return later")
-            ):
-                extracted["return_date"] = None
-                state.slots.return_date = None
-                state.last_question_field = "return_date"
-                action = "search_flights"
-
-    if state.phase == ConversationPhase.FLIGHT_SELECTION and state.last_question_field == "return_date":
-        msg_lower = user_message.lower().strip()
-        if _contains_calendar_date(msg_lower) and extracted.get("return_date"):
-            action = "search_flights"
-        elif _contains_calendar_date(msg_lower) and extracted.get("travel_dates"):
-            extracted["return_date"] = extracted.pop("travel_dates")
-            action = "search_flights"
-
-    # Safety override: if user is in itinerary_review phase and the LLM
-    # chose something other than modify_itinerary, check if the message
-    # sounds like a modification request.
-    if state.phase == ConversationPhase.ITINERARY_REVIEW and action != "modify_itinerary":
-        msg_lower = user_message.lower()
-        modification_keywords = ["add ", "remove ", "delete ", "change ", "swap ", "switch ", "replace ", "update ", "modify ", "insert ", "include ", "exclude ", "put ", "drop ", "take out", "get rid of", "not", "don't", "instead", "different", "another", "reorder", "move ", "reschedule", "shorten", "extend", "replace", "prefer", "rather"]
-        if any(kw in msg_lower for kw in modification_keywords):
-            logger.info(
-                "[Interpreter] Safety override: '%s' → modify_itinerary (phase=%s, action=%s)",
-                user_message[:60], state.phase.value, action,
-            )
-            action = "modify_itinerary"
-
-    # Safety guard: do NOT auto-force plan_trip during specialized phases.
-    # In FLIGHT_SELECTION / HOTEL_SELECTION / BOOKING, the user is providing
-    # specific input for those workflows (dates, hotel picks, payment choices).
-    # The LLM may echo existing state fields (destination_city, duration_days)
-    # into its structured output as context, which would incorrectly trigger
-    # plan_trip here and overwrite the specialized phase.
-    _specialized_phases = {
-        ConversationPhase.FLIGHT_SELECTION,
-        ConversationPhase.HOTEL_SELECTION,
-        ConversationPhase.ITINERARY_REVIEW,
-        ConversationPhase.BOOKING,
-        ConversationPhase.COMPLETED,
-    }
-    if state.phase not in _specialized_phases:
-        if interpreter_output is not None and any([
-            interpreter_output.extracted.destination_city,
-            interpreter_output.extracted.duration_days,
-            interpreter_output.extracted.budget_level,
-            interpreter_output.extracted.travel_style,
-        ]):
-            if extracted.get("destination_city") and extracted.get("duration_days"):
-                # Only force plan_trip if interests are meaningfully provided
-                # (non-empty list). The LLM's structured output may return `[]`
-                # as a default for Optional[List[str]] fields, which should NOT
-                # be treated as "interests provided."
-                extracted_interests = extracted.get("interests")
-                state_interests = state.slots.interests
-                interests_ok = (
-                    bool(extracted_interests)              # user actively provided interests this turn
-                    or state_interests is not None          # already handled in a previous turn
-                )
-                if interests_ok and action not in ("approve_itinerary", "modify_itinerary"):
-                    action = "plan_trip"
-
     return InterpretationResult(
         action=action,
         extracted=extracted,
         response=response_text,
+    )
+
+
+async def interpret_message(state: ConversationState, user_message: str) -> InterpretationResult:
+    """Compatibility API that combines classification and phase policy."""
+    result = await classify_message(state, user_message)
+    decision = normalize_action_for_phase(
+        state,
+        user_message,
+        result.action,
+        result.extracted,
+    )
+    apply_action_decision(state, decision)
+    return InterpretationResult(
+        action=decision.action,
+        extracted=decision.extracted,
+        response=result.response,
     )

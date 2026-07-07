@@ -23,17 +23,18 @@ class Settings(BaseSettings):
     groq_api_key: str = ""
     # Override the Groq model ID for all Groq-backed roles (default: openai/gpt-oss-120b)
     groq_model: str = "openai/gpt-oss-120b"
+    # Override the Gemini model ID for all Gemini-backed roles.
+    gemini_model: str = "gemini-3.8-flash"
 
     backend_base_url: str = "http://localhost:8000"
 
     # === Stripe (Sandbox Payments) ===
-    STRIPE_SECRET_KEY: str = "sk_test_51Sug26AirNZX1E8p0iAsyZmazRSg1tePIS1Nfcrm656s6BWp5xfECQ6xqMzanFIXPGJYnMRqHy2v4mMGV37fMAZD00bWGF1RED"
-    STRIPE_PUBLISHABLE_KEY: str = "pk_test_51Sug26AirNZX1E8p5g6fVMcFYxsTSu77v2GNSQ4fzcPwtIBdMFxdEqKAqYAsdD9ZSUFfWz65buMkngDCoCqQmlVC008tqZjMVo"
-    STRIPE_WEBHOOK_SECRET: str = "whsec_0634fe269ef52d414dcd737485324c56b4f99170b995305a31505f804b15c997"
+    STRIPE_SECRET_KEY: str = ""
+    STRIPE_PUBLISHABLE_KEY: str = ""
+    STRIPE_WEBHOOK_SECRET: str = ""
 
-    # === Amadeus (Flight Booking Simulation) ===
-    AMADEUS_CLIENT_ID: str = "mLjsVmui1JG5cVkLkjfeW6UrhSs8Fpue"
-    AMADEUS_CLIENT_SECRET: str = "FAeo2yaQAaNEPrKj"
+    # === Duffel (flight search and booking) ===
+    DUFFEL_ACCESS_TOKEN: str = ""
 
     # === LangSmith (Observability) ===
     # Set these in your .env to enable tracing:

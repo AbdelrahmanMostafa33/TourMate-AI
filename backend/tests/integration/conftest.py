@@ -38,16 +38,22 @@ def _fix_sqlite_jsonb():
     from sqlalchemy import event
     from sqlalchemy.dialects.postgresql import JSONB
 
+    original_types = {}
+
     @event.listens_for(Base.metadata, "before_create")
     def _jsonb_to_json(metadata, connection, **kw):
         for table in metadata.tables.values():
             for col in table.columns:
                 if isinstance(col.type, JSONB):
+                    original_types[col] = col.type
                     col.type = sa.JSON()
 
-    yield
-
-    event.remove(Base.metadata, "before_create", _jsonb_to_json)
+    try:
+        yield
+    finally:
+        event.remove(Base.metadata, "before_create", _jsonb_to_json)
+        for column, original_type in original_types.items():
+            column.type = original_type
 
 
 @pytest.fixture

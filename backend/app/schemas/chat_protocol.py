@@ -21,6 +21,7 @@ class ChatEventType(str, Enum):
     TEXT_DELTA = "assistant.text.delta"
     CARD = "chat.card"
     RESPONSE_COMPLETED = "assistant.response.completed"
+    SESSION = "conversation.session"
     PROGRESS = "pipeline.progress"
     PHASE = "conversation.phase"
     TRIP_CREATED = "trip.created"
@@ -81,6 +82,12 @@ class ResponseCompletedData(BaseModel):
     segments: list[TextSegment | CardSegment] = Field(default_factory=list)
 
 
+class SessionData(BaseModel):
+    session_id: str
+    phase: str
+    trip_id: str | None = None
+
+
 class ProgressData(BaseModel):
     agent: str = ""
     status: Literal["running", "done", "error"] = "running"
@@ -110,6 +117,7 @@ _EVENT_DATA_MODELS: dict[ChatEventType, type[BaseModel] | None] = {
     ChatEventType.TEXT_DELTA: TextDeltaData,
     ChatEventType.CARD: CardEventData,
     ChatEventType.RESPONSE_COMPLETED: ResponseCompletedData,
+    ChatEventType.SESSION: SessionData,
     ChatEventType.PROGRESS: ProgressData,
     ChatEventType.PHASE: PhaseData,
     ChatEventType.TRIP_CREATED: TripCreatedData,

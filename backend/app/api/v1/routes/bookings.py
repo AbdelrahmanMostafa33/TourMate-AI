@@ -45,8 +45,8 @@ from app.schemas.booking import (
 )
 from app.schemas.flight import FlightBookConfirmRequest
 from app.services.booking_service import BookingService
-from app.services.flight_service import FlightService
-from app.external.amadeus_client import amadeus_client
+from app.services.flight_service import FlightService, stripe_amount_in_minor_units
+from app.external.duffel_client import DuffelAPIError
 
 router = APIRouter()
 
@@ -193,7 +193,10 @@ async def cancel_booking(
         raise HTTPException(status_code=404, detail="Booking not found")
 
     try:
-        await svc.cancel_booking(booking_id)
+        if booking.booking_type == BookingType.flight:
+            await FlightService(db).cancel_flight_booking(booking_id, current_user["uid"])
+        else:
+            await svc.cancel_booking(booking_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -261,7 +264,7 @@ async def combined_initiate_booking(
     """Initiate a single Stripe PaymentIntent for flight-only, hotel-only, or both.
 
     Branches based on what data is provided:
-    - ``raw_offer`` present → price flight via Amadeus
+    - ``raw_offer`` present → refresh the flight offer through Duffel
     - ``hotel_place_id`` present → create pending hotel booking + Payment record
     - Both present → combine into one PI
     """
@@ -274,6 +277,16 @@ async def combined_initiate_booking(
         data.trip_id, has_flight, has_hotel,
     )
 
+    from app.core.config import settings
+    if not settings.STRIPE_SECRET_KEY:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Payment processing is not configured. Set STRIPE_SECRET_KEY "
+                "in backend/.env and restart the backend."
+            ),
+        )
+
     flight_amount = 0.0
     flight_offer = None
     airline_name = None
@@ -283,57 +296,38 @@ async def combined_initiate_booking(
     departure_at = None
     arrival_at = None
     cabin_class = None
-    base_currency = "USD"  # fallback if neither flight nor hotel provides it
+    base_currency = "USD"
 
-    # ── 1. Price flight via Amadeus (if raw_offer provided) ────────────────
+    # Refresh the selected Duffel offer before using its price.
     if has_flight:
+        flight_svc = FlightService(db)
         try:
-            priced_offer = amadeus_client.price_flight(data.raw_offer)
+            flight_offer, summary = flight_svc.refresh_offer(data.raw_offer)
+            flight_amount = summary.total_price
+            base_currency = summary.currency
+            airline_name = summary.airline_name
+            flight_number = summary.flight_number
+            origin = summary.origin_iata
+            destination = summary.destination_iata
+            departure_at = summary.departure_at
+            arrival_at = summary.arrival_at
+            cabin_class = summary.cabin_class
+        except DuffelAPIError as exc:
+            status_code = 429 if exc.status_code == 429 else 502
+            raise HTTPException(status_code=status_code, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
-            if "flightOffers" in priced_offer:
-                flight_offer = priced_offer["flightOffers"][0]
-            else:
-                flight_offer = priced_offer
-
-            flight_amount = float(flight_offer["price"]["total"])
-            base_currency = flight_offer["price"]["currency"]
-            segment = flight_offer["itineraries"][0]["segments"][0]
-            last_segment = flight_offer["itineraries"][0]["segments"][-1]
-            origin = segment["departure"]["iataCode"]
-            destination = last_segment["arrival"]["iataCode"]
-            departure_at = datetime.fromisoformat(
-                segment["departure"]["at"].replace("Z", "+00:00")
-            )
-            arrival_at = datetime.fromisoformat(
-                last_segment["arrival"]["at"].replace("Z", "+00:00")
-            )
-            airline_code = flight_offer["validatingAirlineCodes"][0]
-            flight_number = f"{segment['carrierCode']}{segment['number']}"
-            cabin_class = (
-                flight_offer["travelerPricings"][0]
-                ["fareDetailsBySegment"][0]["cabin"]
-            )
-
-            try:
-                r = amadeus_client._client.reference_data.airlines.get(
-                    airlineCodes=airline_code
-                )
-                airline_name = r.data[0]["businessName"]
-            except Exception:
-                airline_name = airline_code
-        except (ValueError, KeyError, IndexError, TypeError) as exc:
-            logger.warning("[BookingsRoute] Flight pricing failed: %s", exc)
-            raise HTTPException(
-                status_code=400,
-                detail=f"Could not price the selected flight: {exc}",
-            )
-
-    # ── 2. Create pending hotel booking (if hotel_place_id provided) ───────
     hotel_booking_id = None
     hotel_amount = 0.0
     hotel_currency = data.hotel_currency or base_currency
 
     if has_hotel:
+        if has_flight and hotel_currency.upper() != base_currency.upper():
+            raise HTTPException(
+                status_code=400,
+                detail="Flight and hotel prices must use the same currency",
+            )
         svc = BookingService(db)
         hotel_booking = await svc.create_booking(
             trip_id=data.trip_id,
@@ -371,9 +365,13 @@ async def combined_initiate_booking(
     if origin and destination:
         metadata["origin"] = origin
         metadata["destination"] = destination
+    if flight_offer:
+        metadata["flight_offer_id"] = flight_offer["id"]
+        metadata["flight_amount"] = flight_offer["total_amount"]
+        metadata["flight_currency"] = flight_offer["total_currency"]
 
     intent = stripe.PaymentIntent.create(
-        amount=int(round(combined_amount * 100)),
+        amount=stripe_amount_in_minor_units(combined_amount, combined_currency),
         currency=combined_currency,
         automatic_payment_methods={"enabled": True},
         metadata=metadata,
@@ -445,7 +443,7 @@ async def combined_confirm_booking(
     """Confirm after Stripe success — supports flight-only, hotel-only, or both.
 
     1. Verifies the Stripe PaymentIntent status is ``succeeded``
-    2. If ``priced_offer`` provided → books flight via Amadeus
+    2. If ``priced_offer`` provided → books flight via Duffel
     3. If ``hotel_booking_id`` provided → confirms hotel booking
 
     If flight fails after payment received, returns 402 with refund message.
@@ -490,7 +488,7 @@ async def combined_confirm_booking(
     flight_booking_id = None
     hotel_booking_id = None
 
-    # ── 2. Book flight via Amadeus (if priced_offer provided) ────────────────
+    # ── 2. Book flight via Duffel (if priced_offer provided) ────────────────
     if has_flight:
         flight_svc = FlightService(db)
         flight_confirm_data = FlightBookConfirmRequest(
@@ -514,11 +512,19 @@ async def combined_confirm_booking(
             if str(exc) == "PAYMENT_RECEIVED_BOOKING_FAILED":
                 detail: dict[str, object] = {
                     "message": "Payment received but flight booking failed.",
-                    "refund_status": "simulated_refund",
-                    "note": "Flight refund will be processed.",
+                    "refund_status": "refunded",
+                    "note": "The Stripe payment was refunded.",
                 }
                 if data.hotel_booking_id:
                     detail["hotel_booking_id"] = data.hotel_booking_id
+                raise HTTPException(status_code=402, detail=detail)
+            if str(exc) == "PAYMENT_RECEIVED_BOOKING_FAILED_REFUND_PENDING":
+                detail = {
+                    "message": "Flight booking failed and the Stripe refund needs review.",
+                    "refund_status": "pending",
+                    "note": "Contact support with the payment intent ID.",
+                    "payment_intent_id": data.payment_intent_id,
+                }
                 raise HTTPException(status_code=402, detail=detail)
             raise HTTPException(status_code=400, detail=str(exc))
 

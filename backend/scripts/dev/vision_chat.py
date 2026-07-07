@@ -378,7 +378,7 @@ async def _process_flight_payment(flight_offer: dict) -> None:
             # Step 1 — Create a pending booking record
             booking_data = BookingCreate(
                 booking_type=BookingType.flight,
-                provider=BookingProvider.amadeus,
+                provider=BookingProvider.duffel,
                 total_cost=price,
                 currency=currency,
             )

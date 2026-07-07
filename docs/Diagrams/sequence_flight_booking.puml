@@ -4,7 +4,7 @@ title Flight Booking (UC#5) — FLIGHT_SELECTION Phase
 actor Traveler
 participant "Mobile App" as App
 participant "Backend" as Backend
-participant "Amadeus API" as Amadeus
+participant "Duffel API" as Duffel
 participant "Database" as DB
 
 == FLIGHT_SELECTION: Search Flights ==
@@ -15,10 +15,10 @@ activate App
 App -> Backend: Search flights\n{departure, destination, dates, cabin_class}
 activate Backend
 
-Backend -> Amadeus: Query available flight offers
-activate Amadeus
-Amadeus --> Backend: Available flights with pricing
-deactivate Amadeus
+Backend -> Duffel: Query available flight offers
+activate Duffel
+Duffel --> Backend: Available flights with pricing
+deactivate Duffel
 
 Backend --> App: Flight options listed
 deactivate Backend
@@ -34,12 +34,12 @@ activate App
 App -> Backend: Confirm flight selection
 activate Backend
 
-Backend -> Amadeus: Price the offer (test environment)
-activate Amadeus
+Backend -> Duffel: Price the offer (test environment)
+activate Duffel
 
 alt Pricing confirmed
-  Amadeus --> Backend: Priced offer
-  deactivate Amadeus
+  Duffel --> Backend: Priced offer
+  deactivate Duffel
 
   Backend -> Backend: Store flight offer in session
   Backend --> App: Flight selected, proceed to hotels
@@ -49,8 +49,8 @@ alt Pricing confirmed
   deactivate App
 
 else Pricing unavailable (test env fallback)
-  Amadeus --> Backend: Pricing failed
-  deactivate Amadeus
+  Duffel --> Backend: Pricing failed
+  deactivate Duffel
 
   Backend -> Backend: Use raw offer (simulation fallback)
   Backend --> App: Flight noted, proceed to hotels

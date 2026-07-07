@@ -84,6 +84,10 @@ class ChatWebSocketService {
 
   /// Last connection parameters, used for automatic reconnection.
   _ConnectionParams? _lastParams;
+  final List<Map<String, dynamic>> _pendingTurns = [];
+  String? _activeTurnId;
+  String? _aiSessionId;
+  int _turnIdCounter = 0;
 
   /// Optional factory for creating WebSocket channels (injectable for testing).
   final StreamChannel<dynamic> Function(String url)? _channelFactory;
@@ -122,6 +126,7 @@ class ChatWebSocketService {
   Future<void> connectNewChat() async {
     _userDisconnected = false;
     _reconnectAttempt = 0;
+    _aiSessionId = null;
     _lastParams = const _ConnectionParams(isNewChat: true);
     await _connect();
   }
@@ -139,15 +144,16 @@ class ChatWebSocketService {
   }
 
   void sendMessage(String message, {Uint8List? imageBytes}) {
-    final payload = <String, dynamic>{"message": message};
+    final turnId =
+        'tm-${DateTime.now().microsecondsSinceEpoch}-${_turnIdCounter++}';
+    final payload = <String, dynamic>{"message": message, "turn_id": turnId};
+    if (_aiSessionId != null) payload["session_id"] = _aiSessionId;
     if (imageBytes != null) {
       payload["image"] = base64Encode(imageBytes);
     }
     debugPrint('[WS] 📤 sendMessage: channel=${_channel != null ? "alive" : "NULL"}, message="${message.length > 80 ? "${message.substring(0, 80)}..." : message}"');
-    if (_channel == null) {
-      debugPrint('[WS] ❌ sendMessage FAILED — _channel is null, message dropped');
-    }
-    _channel?.sink.add(jsonEncode(payload));
+    _pendingTurns.add(payload);
+    _flushPendingTurns();
   }
 
   /// Update the connection parameters to point to an existing trip's chat.
@@ -168,6 +174,9 @@ class ChatWebSocketService {
     _connectionEpoch++;
     _cancelReconnect();
     _cleanup();
+    _pendingTurns.clear();
+    _activeTurnId = null;
+    _aiSessionId = null;
     _setState(WsConnectionState.disconnected);
   }
 
@@ -234,11 +243,14 @@ class ChatWebSocketService {
       // Listen for connection close to trigger reconnection and relay data
       // messages through the broadcast controller.
       _wsSubscription?.cancel();
+      final relayController = _messageController;
       _wsSubscription = _channel!.stream.listen(
         (data) {
+          if (connectionEpoch != _connectionEpoch) return;
+          _acknowledgeTurn(data);
           // Relay all messages to the broadcast controller for the cubit.
-          if (!_messageController.isClosed) {
-            _messageController.add(data);
+          if (!relayController.isClosed) {
+            relayController.add(data);
           }
         },
         onError: (e) {
@@ -255,6 +267,7 @@ class ChatWebSocketService {
 
       _reconnectAttempt = 0;
       _setState(WsConnectionState.connected);
+      _flushPendingTurns();
       debugPrint('[WS] _connect: connected OK');
     } catch (e) {
       if (_userDisconnected || connectionEpoch != _connectionEpoch) return;
@@ -285,6 +298,7 @@ class ChatWebSocketService {
     // report both an error and completion for one failure; only the first
     // callback should schedule a reconnect.
     _connectionEpoch++;
+    _activeTurnId = null;
 
     // Drop any events still buffered in the message relay so they are not
     // delivered to the cubit on the now-stale old connection.
@@ -343,6 +357,61 @@ class ChatWebSocketService {
     _wsSubscription = null;
     _channel?.sink.close();
     _channel = null;
+  }
+
+  void _flushPendingTurns() {
+    if (_channel == null || _state != WsConnectionState.connected) return;
+    if (_activeTurnId != null || _pendingTurns.isEmpty) return;
+
+    final payload = _pendingTurns.first;
+    _activeTurnId = payload['turn_id'] as String?;
+    try {
+      _channel!.sink.add(jsonEncode(payload));
+      debugPrint('[WS] sent turn=$_activeTurnId');
+    } catch (e) {
+      _activeTurnId = null;
+      debugPrint('[WS] send failed, queued turn will retry: $e');
+      _onConnectionLost();
+    }
+  }
+
+  void _acknowledgeTurn(dynamic raw) {
+    Map<String, dynamic>? event;
+    try {
+      if (raw is Map<String, dynamic>) {
+        event = raw;
+      } else if (raw is String) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) event = decoded;
+      }
+    } catch (_) {
+      return;
+    }
+    if (event == null) return;
+
+    final eventType = event['type'];
+    if (eventType == 'conversation.session') {
+      final data = event['data'];
+      if (data is Map<String, dynamic>) {
+        final sessionId = data['session_id'] as String?;
+        if (sessionId != null && sessionId.isNotEmpty) {
+          _aiSessionId = sessionId;
+        }
+      }
+      return;
+    }
+    if (eventType != 'assistant.response.completed' && eventType != 'done') {
+      return;
+    }
+    final responseId = event['response_id'] as String?;
+    if (responseId != null && responseId != _activeTurnId) return;
+
+    if (_pendingTurns.isNotEmpty &&
+        _pendingTurns.first['turn_id'] == _activeTurnId) {
+      _pendingTurns.removeAt(0);
+    }
+    _activeTurnId = null;
+    _flushPendingTurns();
   }
 
   void _setState(WsConnectionState newState) {

@@ -38,7 +38,7 @@ flowchart LR
         end
 
         subgraph Phase4["Phase 4: Selection"]
-            P4["Flight Selection Agent<br/><i>Amadeus flight search</i>"]
+            P4["Flight Selection Agent<br/><i>Duffel flight search</i>"]
             P4A["Hotel Agent<br/><i>Accommodation recs</i>"]
         end
 
@@ -97,7 +97,7 @@ flowchart LR
     PP <--> D3
     P2 <--> D1
     P2A <--> D3
-    P4 -->|"Amadeus API"| O2
+    P4 -->|"Duffel API"| O2
     P4A -->|"Search"| O3
     P5A --> D1
     AI0 <--> D2

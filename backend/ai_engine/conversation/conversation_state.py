@@ -68,6 +68,126 @@ class ConversationPhase(str, Enum):
     IMAGE_REVIEW      = "image_review"
 
 
+ALLOWED_PHASE_TRANSITIONS: dict[ConversationPhase, frozenset[ConversationPhase]] = {
+    ConversationPhase.GREETING: frozenset({
+        ConversationPhase.SLOT_FILLING,
+        ConversationPhase.IMAGE_REVIEW,
+        ConversationPhase.PLAN_GENERATION,
+    }),
+    ConversationPhase.SLOT_FILLING: frozenset({
+        ConversationPhase.IMAGE_REVIEW,
+        ConversationPhase.PLAN_GENERATION,
+    }),
+    ConversationPhase.IMAGE_REVIEW: frozenset({
+        ConversationPhase.SLOT_FILLING,
+        ConversationPhase.PLAN_GENERATION,
+    }),
+    ConversationPhase.PLAN_GENERATION: frozenset({
+        ConversationPhase.SLOT_FILLING,
+        ConversationPhase.ITINERARY_REVIEW,
+    }),
+    ConversationPhase.ITINERARY_REVIEW: frozenset({
+        ConversationPhase.PLAN_GENERATION,
+        ConversationPhase.FLIGHT_SELECTION,
+        ConversationPhase.HOTEL_SELECTION,
+        ConversationPhase.COMPLETED,
+        ConversationPhase.SLOT_FILLING,
+    }),
+    ConversationPhase.FLIGHT_SELECTION: frozenset({
+        ConversationPhase.HOTEL_SELECTION,
+        ConversationPhase.FLIGHT_SELECTION,
+        ConversationPhase.SLOT_FILLING,
+    }),
+    ConversationPhase.HOTEL_SELECTION: frozenset({
+        ConversationPhase.BOOKING,
+        ConversationPhase.FLIGHT_SELECTION,
+        ConversationPhase.ITINERARY_REVIEW,
+        ConversationPhase.HOTEL_SELECTION,
+        ConversationPhase.COMPLETED,
+        ConversationPhase.SLOT_FILLING,
+    }),
+    ConversationPhase.BOOKING: frozenset({
+        ConversationPhase.COMPLETED,
+        ConversationPhase.FLIGHT_SELECTION,
+        ConversationPhase.HOTEL_SELECTION,
+        ConversationPhase.SLOT_FILLING,
+    }),
+    ConversationPhase.COMPLETED: frozenset({
+        ConversationPhase.SLOT_FILLING,
+        ConversationPhase.ITINERARY_REVIEW,
+    }),
+}
+
+
+class ExpectedAnswerType(str, Enum):
+    """Answer shape expected by the currently pending question."""
+
+    CITY = "city"
+    DATE = "date"
+    CONFIRMATION = "confirmation"
+    DATE_OR_CONFIRMATION = "date_or_confirmation"
+    CHOICE = "choice"
+    NUMBER = "number"
+    TEXT = "text"
+    TEXT_OR_CONFIRMATION = "text_or_confirmation"
+
+
+@dataclass
+class PendingQuestion:
+    """Serializable context for interpreting the next short user reply."""
+
+    field: str
+    expected_answer: ExpectedAnswerType
+    asked_turn: int = 0
+
+    @classmethod
+    def for_field(cls, field_name: str, asked_turn: int = 0) -> "PendingQuestion":
+        answer_types = {
+            "city": ExpectedAnswerType.CITY,
+            "destination_city": ExpectedAnswerType.CITY,
+            "origin_city": ExpectedAnswerType.CITY,
+            "travel_dates": ExpectedAnswerType.DATE,
+            "return_date": ExpectedAnswerType.DATE,
+            "return_date_confirmation": ExpectedAnswerType.DATE_OR_CONFIRMATION,
+            "duration": ExpectedAnswerType.NUMBER,
+            "duration_days": ExpectedAnswerType.NUMBER,
+            "group_size": ExpectedAnswerType.NUMBER,
+            "flight_search": ExpectedAnswerType.CONFIRMATION,
+            "retry_plan": ExpectedAnswerType.CONFIRMATION,
+            "interests": ExpectedAnswerType.TEXT_OR_CONFIRMATION,
+            "selected_flight": ExpectedAnswerType.CHOICE,
+            "selected_hotel": ExpectedAnswerType.CHOICE,
+        }
+        expected = answer_types.get(field_name, ExpectedAnswerType.TEXT)
+        return cls(field=field_name, expected_answer=expected, asked_turn=asked_turn)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "field": self.field,
+            "expected_answer": self.expected_answer.value,
+            "asked_turn": self.asked_turn,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "PendingQuestion":
+        field_name = str(data.get("field") or "")
+        if not field_name:
+            raise ValueError("Pending question field is required")
+        try:
+            expected = ExpectedAnswerType(data.get("expected_answer"))
+        except (TypeError, ValueError):
+            expected = cls.for_field(field_name).expected_answer
+        try:
+            asked_turn = int(data.get("asked_turn", 0) or 0)
+        except (TypeError, ValueError):
+            asked_turn = 0
+        return cls(
+            field=field_name,
+            expected_answer=expected,
+            asked_turn=asked_turn,
+        )
+
+
 # ── Trip Slots ────────────────────────────────────────────────────────────────
 
 @dataclass
@@ -242,13 +362,6 @@ class TripSlots:
                     for v in new_values:
                         if v not in combined:
                             combined.append(v)
-                    old_val = getattr(self, list_field)
-                    if old_val != combined:
-                        import logging
-                        logging.getLogger(__name__).info(
-                            "[DEBUG_HOTEL_CARD] TripSlots.merge: '%s' changed %s -> %s (merged from intent=%s)",
-                            list_field, old_val, combined, new_values,
-                        )
                     setattr(self, list_field, combined)
                 # Ignore empty lists from the LLM — they are often default
                 # values from structured output, not intentional opt-outs.
@@ -321,9 +434,10 @@ class ConversationState:
     turn_count:   int = 0
     max_history:  int = 20
     version:      int = 0
-    last_question_field: Optional[str] = None
+    pending_question: Optional[PendingQuestion] = None
     plan_started_at: Optional[str] = None
     pending_image_features: Optional[Dict[str, Any]] = None
+    processed_turns: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
     def __post_init__(self):
         now = datetime.now(timezone.utc).isoformat()
@@ -331,6 +445,19 @@ class ConversationState:
             self.created_at = now
         if not self.updated_at:
             self.updated_at = now
+
+    @property
+    def last_question_field(self) -> Optional[str]:
+        """Compatibility view for callers that still use the old string field."""
+        return self.pending_question.field if self.pending_question else None
+
+    @last_question_field.setter
+    def last_question_field(self, field_name: Optional[str]) -> None:
+        self.pending_question = (
+            PendingQuestion.for_field(field_name, self.turn_count)
+            if field_name
+            else None
+        )
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -350,9 +477,15 @@ class ConversationState:
             "turn_count":   self.turn_count,
             "max_history":  self.max_history,
             "version":      self.version,
+            "pending_question": (
+                self.pending_question.to_dict() if self.pending_question else None
+            ),
+            # Keep this alias while database snapshots and older Redis sessions
+            # migrate to the typed question shape.
             "last_question_field": self.last_question_field,
             "plan_started_at": self.plan_started_at,
             "pending_image_features": self.pending_image_features,
+            "processed_turns": self.processed_turns,
         }
 
     @classmethod
@@ -374,9 +507,31 @@ class ConversationState:
             turn_count   = data.get("turn_count", 0),
             max_history  = data.get("max_history", 20),
             version      = data.get("version", 0),
-            last_question_field = data.get("last_question_field"),
+            pending_question=(
+                PendingQuestion.from_dict(data["pending_question"])
+                if (
+                    isinstance(data.get("pending_question"), dict)
+                    and data["pending_question"].get("field")
+                )
+                else (
+                    PendingQuestion.for_field(
+                        data["last_question_field"], data.get("turn_count", 0)
+                    )
+                    if data.get("last_question_field")
+                    else None
+                )
+            ),
             plan_started_at = data.get("plan_started_at"),
             pending_image_features = data.get("pending_image_features"),
+            processed_turns = {
+                str(turn_id): result
+                for turn_id, result in (
+                    data.get("processed_turns")
+                    if isinstance(data.get("processed_turns"), dict)
+                    else {}
+                ).items()
+                if isinstance(result, dict)
+            },
         )
 
     # ── Mutations ────────────────────────────────────────────────────────────
@@ -398,6 +553,11 @@ class ConversationState:
         self._touch()
 
     def transition_to(self, new_phase: ConversationPhase) -> None:
+        new_phase = ConversationPhase(new_phase)
+        if new_phase != self.phase and new_phase not in ALLOWED_PHASE_TRANSITIONS[self.phase]:
+            raise ValueError(
+                f"Invalid conversation phase transition: {self.phase.value} -> {new_phase.value}"
+            )
         self.phase = new_phase
         self._touch()
 
@@ -458,7 +618,7 @@ class ConversationState:
         self.pool_metadata = None
         self.trip_id = None
         self.turn_count = 0
-        self.last_question_field = None
+        self.pending_question = None
         self.plan_started_at = None
         self.history.clear()
         self._touch()

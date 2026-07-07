@@ -11,7 +11,7 @@ The TourMate mobile app provides a complete travel planning experience:
 - 💬 **AI-powered chat** — Real-time WebSocket chat with structured card UI for itineraries, hotel options, flight options, and bookings
 - 🗓️ **Trip management** — Create, view, and manage trips throughout their lifecycle
 - 📍 **Place discovery** — Browse and explore places (attractions, restaurants, hotels) with filters
-- ✈️ **Flight booking** — Search and book flights via Amadeus (powered by Stripe)
+- ✈️ **Flight booking** — Search and book flights via Duffel (powered by Stripe)
 - 🏨 **Hotel selection** — Browse and select hotel options during trip planning
 - 💳 **Payments** — Stripe Payment Sheet integration for secure checkout
 - ⭐ **Reviews** — Rate and review places you've visited

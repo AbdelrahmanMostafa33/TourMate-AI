@@ -28,6 +28,9 @@ TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
 # Module-level listener: replaces PostgreSQL JSONB columns with generic JSON
 # when creating tables on SQLite. Registered once at import time and
 # idempotent (re-replacing JSON→JSON is a no-op), so accumulation is harmless.
+_original_jsonb_types = {}
+
+
 @event.listens_for(Base.metadata, "before_create")
 def _jsonb_to_json_for_sqlite(target, connection, **kw):
     if connection.engine.name == "sqlite":
@@ -36,7 +39,15 @@ def _jsonb_to_json_for_sqlite(target, connection, **kw):
         for table in target.tables.values():
             for col in table.columns:
                 if isinstance(col.type, JSONB):
+                    _original_jsonb_types[col] = col.type
                     col.type = sqlalchemy.JSON()
+
+
+@event.listens_for(Base.metadata, "after_create")
+def _restore_jsonb_types_after_sqlite_create(target, connection, **kw):
+    for column, original_type in _original_jsonb_types.items():
+        column.type = original_type
+    _original_jsonb_types.clear()
 
 
 @pytest.fixture

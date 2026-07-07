@@ -394,7 +394,7 @@ class TestPlaceSearchService:
         mock_repo.search_places.return_value = ([{"id": "p1"}], 1)
 
         service = PlaceSearchService(db=MagicMock())
-        service.repo = mock_repo
+        service.repository = mock_repo
 
         result = await service.search_places(city="Cairo")
         assert "places" in result
@@ -413,7 +413,7 @@ class TestPlaceSearchService:
         ]
 
         service = PlaceSearchService(db=MagicMock())
-        service.repo = mock_repo
+        service.repository = mock_repo
 
         result = await service.get_places_for_city("Cairo", interests=["history"])
         # "history" maps to "historical landmark" → p2 matches
@@ -433,7 +433,7 @@ class TestPlaceSearchService:
         mock_repo.get_places_by_city.return_value = all_places
 
         service = PlaceSearchService(db=MagicMock())
-        service.repo = mock_repo
+        service.repository = mock_repo
 
         result = await service.get_places_for_city("Cairo", interests=["nonexistent"])
         assert len(result) == 1

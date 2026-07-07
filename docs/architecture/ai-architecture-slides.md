@@ -143,7 +143,7 @@ graph TB
    - `plan_trip` → check if slots complete → trigger 6-node pipeline
    - `modify_itinerary` → edit classifier → surgical edit | rerank | full regen
    - `approve_itinerary` → advance to next phase (flights → hotels → booking)
-   - `search_flights` → Amadeus API call → format options
+   - `search_flights` → Duffel API call → format options
    - `select_hotel` → match user choice → transition to booking
 4. **Conversation phase** is tracked as a state machine:
    `GREETING → SLOT_FILLING → PLAN_GENERATION → ITINERARY_REVIEW → FLIGHT_SELECTION → HOTEL_SELECTION → BOOKING → COMPLETED`
@@ -673,7 +673,7 @@ graph TB
         Groq API (Llama 3.3 70B)
         Google Embeddings
         OSRM Routing
-        Amadeus Flights
+        Duffel Flights
         Firebase Auth"]
         
         DATA --> EXT

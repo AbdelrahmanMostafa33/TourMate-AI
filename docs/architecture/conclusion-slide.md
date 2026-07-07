@@ -76,7 +76,7 @@ graph TB
     └─────────────────────────────────────────────┘
             │
     🗄️ PostgreSQL + Redis + External APIs
-    (Amadeus, OSRM, Firebase, Stripe)
+    (Duffel, OSRM, Firebase, Stripe)
 ```
 
 **Tech Stack:**
@@ -87,7 +87,7 @@ graph TB
 | **AI Orchestration** | LangGraph (LangChain) |
 | **LLM Providers** | Google Gemini 2.5 Flash + Groq (Llama 3.3 70B) |
 | **Database** | PostgreSQL + Redis |
-| **External APIs** | Amadeus (flights), OSRM (routing), Firebase Auth, Stripe |
+| **External APIs** | Duffel (flights), OSRM (routing), Firebase Auth, Stripe |
 
 ---
 

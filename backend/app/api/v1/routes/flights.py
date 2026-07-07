@@ -1,8 +1,8 @@
 """
-Flight booking routes — Amadeus flight booking with Stripe payments.
+Flight routes — Duffel flight search and booking with Stripe payments.
 
 All flight bookings reuse the existing ``Booking`` table with
-``booking_type=flight`` and ``provider=amadeus`` — no new tables created.
+``booking_type=flight`` and ``provider=duffel`` — no new tables created.
 
 Endpoints:
   - ``GET    /flights/cities?...``             — City/airport autocomplete (public)
@@ -15,9 +15,7 @@ Endpoints:
   - ``GET    /flights/trip/{trip_id}``         — List flight bookings for a trip (auth)
   - ``POST   /flights/{booking_id}/cancel``    — Cancel a flight booking (auth)
 
-Amadeus rate-limit responses (HTTP 429) are surfaced distinctly as HTTP 429
-with a user-friendly message, rather than being folded into the generic
-HTTP 400 path used for other Amadeus/business-logic errors.
+Duffel rate-limit responses (HTTP 429) are surfaced distinctly as HTTP 429.
 """
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -42,7 +40,7 @@ from app.schemas.flight import (
     FlightBookConfirmRequest,
 )
 from app.services.flight_service import FlightService
-from app.external.amadeus_client import AmadeusRateLimitError
+from app.external.duffel_client import DuffelAPIError
 
 router = APIRouter()
 
@@ -78,7 +76,7 @@ async def search_cities(
 ):
     """Autocomplete cities and airports by keyword (no authentication required).
 
-    Uses the Amadeus reference-data locations API.  Returns matching
+    Uses the Duffel reference-data locations API.  Returns matching
     airports and cities with their IATA codes so frontends can build
     auto-complete dropdowns.
 
@@ -88,8 +86,8 @@ async def search_cities(
     svc = FlightService(db)
     try:
         results = await svc.search_cities(query=q, max_results=max)
-    except AmadeusRateLimitError as exc:
-        raise HTTPException(status_code=429, detail=str(exc))
+    except DuffelAPIError as exc:
+        raise HTTPException(status_code=429 if exc.status_code == 429 else 502, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return results
@@ -109,7 +107,7 @@ async def smart_search_flights(
 
     Accepts city names (e.g. ``\"Cairo\"``, ``\"London\"``) instead of raw IATA
     codes.  The server resolves both cities to their airport IATA codes via
-    the Amadeus locations API, then searches for flights.
+    the Duffel locations API, then searches for flights.
 
     **Round-trip default**: If ``trip_id`` is provided and ``return_date`` is not,
     the service automatically uses the trip's end_date for round-trip searches.
@@ -121,8 +119,8 @@ async def smart_search_flights(
     svc = FlightService(db)
     try:
         result = await svc.smart_search(data, trip_id=trip_id)
-    except AmadeusRateLimitError as exc:
-        raise HTTPException(status_code=429, detail=str(exc))
+    except DuffelAPIError as exc:
+        raise HTTPException(status_code=429 if exc.status_code == 429 else 502, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return result
@@ -152,15 +150,15 @@ async def search_flights(
     Returns a list of parsed flight offers with pricing and availability.
 
     Raises:
-        HTTPException(429): If Amadeus rejects the request due to rate
+        HTTPException(429): If Duffel rejects the request due to rate
             limiting (more than ~3 requests/second).
         HTTPException(400): For other search/validation errors.
     """
     svc = FlightService(db)
     try:
         results = await svc.search_flights(data, trip_id=trip_id)
-    except AmadeusRateLimitError as exc:
-        raise HTTPException(status_code=429, detail=str(exc))
+    except DuffelAPIError as exc:
+        raise HTTPException(status_code=429 if exc.status_code == 429 else 502, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return results
@@ -179,7 +177,7 @@ async def initiate_flight_booking(
     """Initiate a flight booking — price the raw offer + create Stripe PaymentIntent.
 
     Accepts ``raw_offer`` directly from search results (no separate save-offer
-    step needed).  Prices the flight via Amadeus, creates a Stripe
+    step needed).  Prices the flight via Duffel, creates a Stripe
     PaymentIntent with ``automatic_payment_methods``, and returns the
     ``client_secret`` for the Payment Sheet plus the parsed ``priced_offer``
     (Flutter stores this and sends it back in the confirm step).
@@ -189,8 +187,8 @@ async def initiate_flight_booking(
     svc = FlightService(db)
     try:
         result = await svc.initiate_flight_booking(data)
-    except AmadeusRateLimitError as exc:
-        raise HTTPException(status_code=429, detail=str(exc))
+    except DuffelAPIError as exc:
+        raise HTTPException(status_code=429 if exc.status_code == 429 else 502, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return result
@@ -208,11 +206,11 @@ async def confirm_flight_booking(
 ):
     """Confirm a flight booking after Stripe payment succeeded.
 
-    Verifies the Stripe PaymentIntent status is ``succeeded``, calls Amadeus
+    Verifies the Stripe PaymentIntent status is ``succeeded``, calls Duffel
     to create the order, then creates Booking + Payment + Receipt records.
-    Nothing is saved unless BOTH Stripe and Amadeus succeed.
+    Nothing is saved unless BOTH Stripe and Duffel succeed.
 
-    If Amadeus booking fails after payment is received, returns a 402 so the
+    If Duffel booking fails after payment is received, returns a 402 so the
     frontend can inform the user a refund will be processed.
     """
     svc = FlightService(db)
@@ -220,16 +218,25 @@ async def confirm_flight_booking(
         booking = await svc.confirm_flight_booking(
             current_user["uid"], data,
         )
-    except AmadeusRateLimitError as exc:
-        raise HTTPException(status_code=429, detail=str(exc))
+    except DuffelAPIError as exc:
+        raise HTTPException(status_code=429 if exc.status_code == 429 else 502, detail=str(exc))
     except ValueError as exc:
-        if str(exc) == "PAYMENT_RECEIVED_BOOKING_FAILED":
+        if str(exc) in {
+            "PAYMENT_RECEIVED_BOOKING_FAILED",
+            "PAYMENT_RECEIVED_BOOKING_FAILED_REFUND_PENDING",
+        }:
+            refund_pending = str(exc).endswith("REFUND_PENDING")
             raise HTTPException(
                 status_code=402,
                 detail={
                     "message": "Payment received but booking failed.",
-                    "refund_status": "simulated_refund",
-                    "note": "Refund will be processed within 3-5 days.",
+                    "refund_status": "pending_review" if refund_pending else "refunded",
+                    "note": (
+                        "Support must verify the refund."
+                        if refund_pending
+                        else "The Stripe payment was refunded."
+                    ),
+                    "payment_intent_id": data.payment_intent_id,
                 },
             )
         raise HTTPException(status_code=400, detail=str(exc))

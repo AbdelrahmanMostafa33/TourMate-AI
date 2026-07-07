@@ -521,15 +521,16 @@ class TestFlightContextDoesNotLeakProfile:
         from unittest.mock import patch
 
         # The flight context service tries to resolve home_city and destination
-        # to IATA codes via amadeus_client.  Mock amadeus_client to avoid
+        # to IATA codes via Duffel place lookup.  Mock Duffel place lookup to avoid
         # real API calls (which would fail in the test environment).
-        with patch("app.services.flight_service.amadeus_client") as mock_amadeus:
-            mock_amadeus.search_cities.return_value = [
+        with patch("app.services.flight_service.duffel_client") as mock_duffel:
+            mock_duffel.search_places.return_value = [
                 {
-                    "iataCode": "HBE",
-                    "name": "BORG EL ARAB",
-                    "subType": "AIRPORT",
-                    "address": {"cityName": "ALEXANDRIA", "countryName": "EGYPT"},
+                    "iata_code": "HBE",
+                    "name": "Borg El Arab Airport",
+                    "type": "airport",
+                    "city_name": "Alexandria",
+                    "iata_country_code": "EG",
                 },
             ]
 
@@ -551,13 +552,14 @@ class TestFlightContextDoesNotLeakProfile:
         """Flight context response contains only TripFlightContext fields."""
         from unittest.mock import patch
 
-        with patch("app.services.flight_service.amadeus_client") as mock_amadeus:
-            mock_amadeus.search_cities.return_value = [
+        with patch("app.services.flight_service.duffel_client") as mock_duffel:
+            mock_duffel.search_places.return_value = [
                 {
-                    "iataCode": "HBE",
-                    "name": "BORG EL ARAB",
-                    "subType": "AIRPORT",
-                    "address": {"cityName": "ALEXANDRIA", "countryName": "EGYPT"},
+                    "iata_code": "HBE",
+                    "name": "Borg El Arab Airport",
+                    "type": "airport",
+                    "city_name": "Alexandria",
+                    "iata_country_code": "EG",
                 },
             ]
 
@@ -579,13 +581,14 @@ class TestFlightContextDoesNotLeakProfile:
         """Flight context returns the trip's basic data correctly."""
         from unittest.mock import patch
 
-        with patch("app.services.flight_service.amadeus_client") as mock_amadeus:
-            mock_amadeus.search_cities.return_value = [
+        with patch("app.services.flight_service.duffel_client") as mock_duffel:
+            mock_duffel.search_places.return_value = [
                 {
-                    "iataCode": "HBE",
-                    "name": "BORG EL ARAB",
-                    "subType": "AIRPORT",
-                    "address": {"cityName": "ALEXANDRIA", "countryName": "EGYPT"},
+                    "iata_code": "HBE",
+                    "name": "Borg El Arab Airport",
+                    "type": "airport",
+                    "city_name": "Alexandria",
+                    "iata_country_code": "EG",
                 },
             ]
 
