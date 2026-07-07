@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../../../app/app_theme.dart';
 import '../../../../core/theme/design_tokens.dart';
@@ -109,7 +109,7 @@ class _SplashScreenState extends State<SplashScreen>
                     child: Transform.scale(
                       scale: _logoScale.value,
                       child: Image.asset(
-                        'assets/images/logo.png',
+                        'assets/images/Logo.png',
                         width: 200,
                         height: 200,
                         fit: BoxFit.contain,

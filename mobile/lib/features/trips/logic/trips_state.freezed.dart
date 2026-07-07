@@ -269,7 +269,7 @@ String toString() {
 
 
 class _Loaded implements TripsState {
-  const _Loaded(final  List<TripSummaryModel> trips): _trips = trips;
+  const _Loaded( List<TripSummaryModel> trips): _trips = trips;
   
 
  final  List<TripSummaryModel> _trips;

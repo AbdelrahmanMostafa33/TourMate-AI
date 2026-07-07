@@ -4,14 +4,14 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/errors/api_result.dart';
 import '../../bookings/data/cache/booking_draft_cache.dart';
-import '../data/datasource/chat_ws_service.dart';
+import '../data/datasources/chat_ws_service.dart';
 import '../data/models/booking_data.dart';
 import '../data/models/chat_history_message.dart';
 import '../data/models/flight_options_payload.dart';
 import '../data/models/hotel_option.dart';
 import '../data/models/itinerary_data.dart';
 import '../data/models/photo_analysis_data.dart';
-import '../data/repository/chat_repository.dart';
+import '../data/repositories/chat_repository.dart';
 import 'chat_event.dart' as events;
 import '../data/models/chat_message.dart' as cm;
 import 'chat_segment.dart';
@@ -47,6 +47,7 @@ class ChatCubit extends Cubit<ChatState> {
 
   StreamSubscription<dynamic>? _subscription;
   StreamSubscription<WsConnectionState>? _wsStateSubscription;
+  StreamSubscription<int>? _reconnectTokenSubscription;
 
   /// Tracks when reconnection started to enforce minimum banner display time.
   DateTime? _reconnectingSince;
@@ -82,6 +83,9 @@ class ChatCubit extends Cubit<ChatState> {
         super(const ChatState.initial()) {
     _wsStateSubscription =
         _repo.connectionStateStream.listen(_onConnectionStateChanged);
+    _reconnectTokenSubscription = _repo.reconnectTokenStream.listen((_) {
+      _onReconnectSignaled();
+    });
   }
 
   /// Current pipeline steps exposed for the UI to read.
@@ -116,6 +120,7 @@ class ChatCubit extends Cubit<ChatState> {
 
   Future<void> connect() async {
     _lastTripId = null;
+    _resetStreamingState();
     emit(const ChatState.loading());
     try {
       await _repo.connect();
@@ -154,6 +159,9 @@ class ChatCubit extends Cubit<ChatState> {
 
   Future<void> connectToTrip(String tripId, {String? autoMsg}) async {
     _lastTripId = tripId;
+    // Reset streaming state before connecting so a previously dropped turn
+    // cannot leak segments/cards into the new connection.
+    _resetStreamingState();
     debugPrint('[ChatCubit] connectToTrip: tripId=$tripId');
     emit(const ChatState.loading());
     try {
@@ -206,6 +214,7 @@ class ChatCubit extends Cubit<ChatState> {
   Future<void> close() {
     _subscription?.cancel();
     _wsStateSubscription?.cancel();
+    _reconnectTokenSubscription?.cancel();
     _repo.disconnect();
     return super.close();
   }
@@ -312,6 +321,20 @@ class ChatCubit extends Cubit<ChatState> {
     _pipelineSteps.clear();
   }
 
+  /// Reset streaming/assembler state so segments from a dropped turn don't
+  /// mix with a new turn after reconnection.
+  void _resetStreamingState() {
+    _assembler.reset();
+    _pipelineSteps.clear();
+    _processedCardTypes.clear();
+    // Drop any incomplete assistant message left over from a dropped turn.
+    if (_messages.isNotEmpty &&
+        !_messages.last.isUser &&
+        _messages.last.isStreaming) {
+      _messages.removeLast();
+    }
+  }
+
   void _listenToStream() {
     _subscription?.cancel();
     _subscription = _repo.messages?.listen(
@@ -331,7 +354,16 @@ class ChatCubit extends Cubit<ChatState> {
         final reconnectingSince = _reconnectingSince;
         _reconnectingSince = null;
 
+        final previousToken = state.maybeWhen(
+          connected: (_, _, token, _) => token,
+          orElse: () => 0,
+        );
+
         if (reconnectingSince != null) {
+          // A reconnect just completed: reset streaming state so segments
+          // from the dropped turn don't mix with the new turn, then bump the
+          // refresh token so the UI rebuilds against the fresh connection.
+          _resetStreamingState();
           final elapsed = DateTime.now().difference(reconnectingSince);
           final remaining = const Duration(milliseconds: 500) - elapsed;
           if (remaining.isNegative) {
@@ -339,6 +371,7 @@ class ChatCubit extends Cubit<ChatState> {
               messages: List.from(_messages),
               isTyping: false,
               isReconnecting: false,
+              refreshToken: previousToken + 1,
             ));
           } else {
             Future.delayed(remaining, () {
@@ -347,6 +380,7 @@ class ChatCubit extends Cubit<ChatState> {
                   messages: List.from(_messages),
                   isTyping: false,
                   isReconnecting: false,
+                  refreshToken: previousToken + 1,
                 ));
               }
             });
@@ -356,6 +390,7 @@ class ChatCubit extends Cubit<ChatState> {
             messages: List.from(_messages),
             isTyping: false,
             isReconnecting: false,
+            refreshToken: previousToken,
           ));
         }
         break;
@@ -377,6 +412,24 @@ class ChatCubit extends Cubit<ChatState> {
       case WsConnectionState.connecting:
       case WsConnectionState.disconnected:
         break;
+    }
+  }
+
+  /// Invoked by the WebSocket service when a reconnection is initiated.
+  /// Resets streaming state immediately so the new turn starts clean.
+  void _onReconnectSignaled() {
+    if (isClosed) return;
+    debugPrint('[ChatCubit] reconnect signaled — resetting streaming state');
+    // The service replaced its broadcast relay on connection loss. Detach
+    // from the closed relay and listen to the new one before the retry lands.
+    _listenToStream();
+    _resetStreamingState();
+    if (!isClosed) {
+      emit(ChatState.connected(
+        messages: List.from(_messages),
+        isTyping: false,
+        isReconnecting: true,
+      ));
     }
   }
 

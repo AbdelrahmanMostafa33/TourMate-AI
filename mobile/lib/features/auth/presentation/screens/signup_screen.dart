@@ -1,10 +1,10 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:google_fonts/google_fonts.dart';
-import '../../data/datasource/firebase_auth_service.dart';
+import '../../data/datasources/firebase_auth_service.dart';
 import '../../../../core/network/service_locator.dart';
 import '../../../../core/widgets/city_picker.dart';
 import '../../data/models/register_request.dart';
-import '../../data/repository/auth_repository.dart';
+import '../../data/repositories/auth_repository.dart';
 import '../widgets/custom_textfield.dart';
 import '../../../../core/errors/auth_error_handler.dart';
 import '../../../../core/widgets/app_snackbar.dart';
@@ -60,7 +60,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
 
       /// 1️⃣ Create Firebase user
       await firebase.signUp(
-        emailController.text,
+        emailController.text.trim(),
         passwordController.text,
       );
 
@@ -69,8 +69,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
         RegisterRequest(
           fullName: nameController.text.trim(),
           phoneNumber: phoneController.text.trim(),
-          homeCity:
-              _selectedCity.isNotEmpty ? _selectedCity : null,
+          homeCity: _selectedCity.isNotEmpty ? _selectedCity : null,
         ),
       );
 
@@ -83,7 +82,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
       _showError(handleAuthError(e));
     }
 
-    setState(() => loading = false);
+    if (mounted) setState(() => loading = false);
   }
 
   void _showError(String message) {
@@ -116,7 +115,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
                 Padding(
                   padding: const EdgeInsets.only(top: Spacing.xl),
                   child: Image.asset(
-                    'assets/images/logo.png',
+                    'assets/images/Logo.png',
                     width: 160,
                     height: 160,
                     fit: BoxFit.contain,
@@ -226,7 +225,9 @@ class _SignUpScreenState extends State<SignUpScreen> {
                             foregroundColor: tm.brandWhite,
                             elevation: 0,
                             shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(RadiusTokens.xl2),
+                              borderRadius: BorderRadius.circular(
+                                RadiusTokens.xl2,
+                              ),
                             ),
                             shadowColor: Colors.transparent,
                           ),
@@ -289,5 +290,6 @@ class _SignUpScreenState extends State<SignUpScreen> {
           ),
         ),
       ),
-    );  }
+    );
+  }
 }

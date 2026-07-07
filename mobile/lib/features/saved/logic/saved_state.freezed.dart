@@ -257,7 +257,7 @@ String toString() {
 
 
 class _Loaded implements SavedState {
-  const _Loaded(final  List<SavedPlaceItem> items): _items = items;
+  const _Loaded( List<SavedPlaceItem> items): _items = items;
   
 
  final  List<SavedPlaceItem> _items;

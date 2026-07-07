@@ -1,7 +1,7 @@
 import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/errors/api_result.dart';
 import '../data/models/saved_place_item.dart';
-import '../data/repository/saved_repository.dart';
+import '../data/repositories/saved_repository.dart';
 import 'saved_state.dart';
 
 class SavedCubit extends Cubit<SavedState> {

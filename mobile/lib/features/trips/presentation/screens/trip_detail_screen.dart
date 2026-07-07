@@ -1,5 +1,5 @@
 import 'package:dio/dio.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -13,7 +13,7 @@ import '../../../../core/widgets/app_snackbar.dart';
 import '../../../../core/widgets/premium_widgets.dart';
 import '../../../bookings/data/models/booking_models.dart';
 import '../../../chat/presentation/screens/chat_screen.dart';
-import '../../../payments/data/datasource/payment_service.dart';
+import '../../../payments/data/datasources/payment_service.dart';
 import '../../data/models/trip_detail_model.dart';
 import '../../data/models/trip_profile_data.dart';
 import '../../logic/trip_detail_cubit.dart';

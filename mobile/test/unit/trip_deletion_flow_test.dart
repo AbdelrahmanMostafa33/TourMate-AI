@@ -4,7 +4,7 @@ import 'package:tourmate/core/errors/api_result.dart';
 import 'package:tourmate/core/network/api_services.dart';
 import 'package:tourmate/features/trips/data/models/create_trip_request.dart';
 import 'package:tourmate/features/trips/data/models/trip_summary_model.dart';
-import 'package:tourmate/features/trips/data/repository/trips_repository.dart';
+import 'package:tourmate/features/trips/data/repositories/trips_repository.dart';
 import 'package:tourmate/features/trips/logic/trips_cubit.dart';
 import 'package:tourmate/features/trips/logic/trips_state.dart';
 

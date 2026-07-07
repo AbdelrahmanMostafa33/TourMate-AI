@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     # === AI (Groq) ===
     # Comma-separated for multiple keys: key1,key2,key3
     groq_api_key: str = ""
+    # Override the Groq model ID for all Groq-backed roles (default: openai/gpt-oss-120b)
+    groq_model: str = "openai/gpt-oss-120b"
 
     backend_base_url: str = "http://localhost:8000"
 

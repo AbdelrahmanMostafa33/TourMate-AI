@@ -1,13 +1,13 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../../../app/app_theme.dart';
 import '../../../../core/theme/design_tokens.dart';
 import '../../../../core/widgets/premium_widgets.dart';
 import '../../../../core/network/service_locator.dart';
-import '../../data/datasource/firebase_auth_service.dart';
+import '../../data/datasources/firebase_auth_service.dart';
 import '../../data/models/user_response.dart';
-import '../../data/repository/profile_repository.dart';
+import '../../data/repositories/profile_repository.dart';
 import '../../logic/profile_cubit.dart';
 import '../../logic/profile_state.dart';
 import '../widgets/persona_card.dart';

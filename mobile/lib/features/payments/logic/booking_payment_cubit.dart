@@ -1,8 +1,8 @@
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:equatable/equatable.dart';
 
-import '../../bookings/data/repository/booking_repository.dart';
-import '../data/datasource/payment_service.dart';
+import '../../bookings/data/repositories/booking_repository.dart';
+import '../data/datasources/payment_service.dart';
 
 // ── Events ─────────────────────────────────────────────────────────────────
 
@@ -107,10 +107,14 @@ class BookingPaymentCubit extends Cubit<BookingPaymentState> {
   final BookingRepository _bookingRepo;
   final PaymentService _paymentService;
 
+  // Keep these public dependency names separate from private state fields.
   BookingPaymentCubit({
     required BookingRepository bookingRepo,
     required PaymentService paymentService,
-  })  : _bookingRepo = bookingRepo,
+  })  :
+        // ignore: prefer_initializing_formals
+        _bookingRepo = bookingRepo,
+        // ignore: prefer_initializing_formals
         _paymentService = paymentService,
         super(const BookingPaymentInitial());
 

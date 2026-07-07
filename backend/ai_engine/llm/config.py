@@ -9,6 +9,7 @@ provider-specific LLM constructors.
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 from enum import Enum
 from typing import Dict, Optional
@@ -52,20 +53,20 @@ class LLMConfig:
 
 AGENT_LLM_REGISTRY: Dict[str, LLMConfig] = {
     # ── Groq — classification, extraction, validation, persona updates (massive RPD headroom) ──
-    "extractor":           LLMConfig(Provider.GROQ,   "llama-3.3-70b-versatile", temperature=0.1, max_tokens=512),
-    "router":              LLMConfig(Provider.GROQ,   "llama-3.3-70b-versatile",  temperature=0.2, max_tokens=2048),
-    "preference_reranker": LLMConfig(Provider.GROQ,   "llama-3.3-70b-versatile", temperature=0.2, max_tokens=2048),
-    "validator":           LLMConfig(Provider.GROQ,   "llama-3.3-70b-versatile",  temperature=0.2, max_tokens=2048),
-    "review_qa":           LLMConfig(Provider.GROQ,   "llama-3.3-70b-versatile",  temperature=0.7, max_tokens=8192),
-    "persona_updater":     LLMConfig(Provider.GROQ,   "llama-3.3-70b-versatile",  temperature=0.3, max_tokens=512),
+    "extractor":           LLMConfig(Provider.GROQ,   os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"), temperature=0.1, max_tokens=512),
+    "router":              LLMConfig(Provider.GROQ,   os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),  temperature=0.2, max_tokens=2048),
+    "preference_reranker": LLMConfig(Provider.GROQ,   os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"), temperature=0.2, max_tokens=2048),
+    "validator":           LLMConfig(Provider.GROQ,   os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),  temperature=0.2, max_tokens=2048),
+    "review_qa":           LLMConfig(Provider.GROQ,   os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),  temperature=0.7, max_tokens=8192),
+    "persona_updater":     LLMConfig(Provider.GROQ,   os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),  temperature=0.3, max_tokens=512),
 
     # ── Gemini — planning (reasoning), vision (multimodal), modification — 20 RPD ──
-    "modifier":            LLMConfig(Provider.GEMINI, "gemini-2.5-flash",  temperature=0.0, max_tokens=8192),
-    "planner":             LLMConfig(Provider.GEMINI, "gemini-2.5-flash",  temperature=0.7, max_tokens=8192),
-    "vision":              LLMConfig(Provider.GEMINI, "gemini-2.5-flash",  temperature=0.7, max_tokens=8192),
+    "modifier":            LLMConfig(Provider.GEMINI, os.getenv("GEMINI_MODEL", "gemini-3.8-flash"),  temperature=0.0, max_tokens=8192),
+    "planner":             LLMConfig(Provider.GEMINI, os.getenv("GEMINI_MODEL", "gemini-3.8-flash"),  temperature=0.7, max_tokens=8192),
+    "vision":              LLMConfig(Provider.GEMINI, os.getenv("GEMINI_MODEL", "gemini-3.8-flash"),  temperature=0.7, max_tokens=8192),
     
     # ── Groq — hotel selection (massive RPD headroom) ──
-    "hotel_selector":      LLMConfig(Provider.GROQ, "llama-3.3-70b-versatile", temperature=0.3, max_tokens=8192),
+    "hotel_selector":      LLMConfig(Provider.GROQ, os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"), temperature=0.3, max_tokens=8192),
 }
 
 
@@ -84,7 +85,6 @@ def _build_gemini_llm(config: LLMConfig, api_key: str | None = None) -> BaseChat
 
     return ChatGoogleGenerativeAI(
         model=config.model,
-        temperature=config.temperature,
         max_tokens=config.max_tokens,
         google_api_key=api_key,
         timeout=60.0,

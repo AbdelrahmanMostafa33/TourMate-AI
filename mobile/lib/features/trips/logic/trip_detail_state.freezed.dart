@@ -257,7 +257,7 @@ String toString() {
 
 
 class _Loaded implements TripDetailState {
-  const _Loaded({required this.trip, this.profile, final  List<BookingResponse> bookings = const []}): _bookings = bookings;
+  const _Loaded({required this.trip, this.profile,  List<BookingResponse> bookings = const []}): _bookings = bookings;
   
 
  final  TripDetailModel trip;

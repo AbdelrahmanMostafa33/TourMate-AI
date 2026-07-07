@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:google_fonts/google_fonts.dart';
 
@@ -8,7 +8,7 @@ import '../../../../core/network/service_locator.dart';
 import '../../../../core/widgets/premium_widgets.dart';
 import '../../../../features/explore/data/models/place_model.dart';
 import '../../data/models/saved_place_item.dart';
-import '../../data/repository/saved_repository.dart';
+import '../../data/repositories/saved_repository.dart';
 import '../../logic/saved_cubit.dart';
 import '../../logic/saved_state.dart';
 

@@ -1,12 +1,13 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:google_fonts/google_fonts.dart';
+
 import '../../../../app/app_theme.dart';
 import '../../../../core/theme/design_tokens.dart';
-import '../../data/datasource/firebase_auth_service.dart';
+import '../../data/datasources/firebase_auth_service.dart';
 import '../../../../core/network/service_locator.dart';
 import '../../../../core/errors/api_result.dart';
-import '../../data/repository/auth_repository.dart';
-import '../../data/repository/profile_repository.dart';
+import '../../data/repositories/auth_repository.dart';
+import '../../data/repositories/profile_repository.dart';
 import '../widgets/custom_textfield.dart';
 import '../../../../core/errors/auth_error_handler.dart';
 import '../../../../core/widgets/app_snackbar.dart';
@@ -33,24 +34,28 @@ class _SignInScreenState extends State<SignInScreen> {
       final profileRepo = locator<ProfileRepository>();
       final authRepo = locator<AuthRepository>();
 
-      await firebase.signIn(emailController.text, passwordController.text);
+      await firebase.signIn(
+        emailController.text.trim(),
+        passwordController.text,
+      );
 
       await authRepo.login();
       final profile = await profileRepo.getProfile();
       if (!mounted) return;
 
-      AppSnackbar.success(context, 'Welcome back! ✨');
-
       if (profile is Success) {
+        AppSnackbar.success(context, 'Welcome back! ✨');
         Navigator.pushReplacementNamed(context, "/home");
       } else if (profile is Failure) {
         AppSnackbar.error(context, (profile as Failure).message);
       }
     } catch (e) {
-      AppSnackbar.error(context, handleAuthError(e));
+      if (mounted) {
+        AppSnackbar.error(context, handleAuthError(e));
+      }
     }
 
-    setState(() => loading = false);
+    if (mounted) setState(() => loading = false);
   }
 
   @override
@@ -75,7 +80,7 @@ class _SignInScreenState extends State<SignInScreen> {
                 Padding(
                   padding: const EdgeInsets.only(top: Spacing.xl),
                   child: Image.asset(
-                    'assets/images/logo.png',
+                    'assets/images/Logo.png',
                     width: 160,
                     height: 160,
                     fit: BoxFit.contain,
@@ -155,7 +160,9 @@ class _SignInScreenState extends State<SignInScreen> {
                             foregroundColor: tm.brandWhite,
                             elevation: 0,
                             shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(RadiusTokens.xl2),
+                              borderRadius: BorderRadius.circular(
+                                RadiusTokens.xl2,
+                              ),
                             ),
                             shadowColor: Colors.transparent,
                           ),

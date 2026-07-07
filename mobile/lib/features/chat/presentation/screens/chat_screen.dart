@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:dio/dio.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -8,11 +8,11 @@ import '../../../../app/app_theme.dart';
 import '../../../../core/theme/design_tokens.dart';
 import '../../../../core/network/service_locator.dart';
 import '../../../../core/network/api_services.dart';
-import '../../../../core/utils/image_picker_service.dart';
+import '../../../../core/services/image_picker_service.dart';
 import '../../../../core/widgets/app_snackbar.dart';
 import '../../../../core/widgets/premium_widgets.dart';
 import '../../data/models/chat_session_response.dart';
-import '../../data/repository/chat_repository.dart';
+import '../../data/repositories/chat_repository.dart';
 import '../../logic/chat_cubit.dart';
 import '../../logic/chat_state.dart';
 import '../widgets/message_bubble.dart';
@@ -21,8 +21,8 @@ import '../widgets/pipeline_progress_widget.dart';
 import '../widgets/suggestion_chips.dart';
 import '../widgets/assistant_avatar.dart';
 import '../../../trips/presentation/screens/trip_detail_screen.dart';
-import '../../../payments/data/datasource/payment_service.dart';
-import '../../../auth/data/datasource/firebase_auth_service.dart';
+import '../../../payments/data/datasources/payment_service.dart';
+import '../../../auth/data/datasources/firebase_auth_service.dart';
 
 class ChatScreen extends StatefulWidget {
   final VoidCallback? onTripCreated;
@@ -368,7 +368,7 @@ class _ChatViewState extends State<_ChatView>
         if (mounted) {
           messenger.showSnackBar(
             SnackBar(
-              content: const Text('No problem — you can pay anytime. Your booking is saved.'),
+              content: const Text('No problem, you can pay anytime. Your booking is saved.'),
               backgroundColor: tm.info,
               behavior: SnackBarBehavior.floating,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(RadiusTokens.xl2)),
@@ -600,7 +600,7 @@ class _ChatViewState extends State<_ChatView>
     } else if (mounted) {
       messenger.showSnackBar(
         SnackBar(
-          content: const Text('Booking saved! Pay whenever you\'re ready — find it in the Bookings tab.'),
+          content: const Text('Booking saved! Pay whenever you\'re ready. Find it in the Bookings tab.'),
           backgroundColor: tm.success,
           behavior: SnackBarBehavior.floating,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(RadiusTokens.xl2)),
@@ -679,9 +679,7 @@ class _ChatViewState extends State<_ChatView>
                                   return const _TypingIndicator();
                                 }
                                 return MessageBubble(
-                                key: ValueKey(
-                                  'msg-$i-${messages[i].hasCard}-$refreshToken',
-                                ),
+                                key: ValueKey('msg-$i'),
                                 msg: messages[i],
                                 onApproveItinerary: () => _sendApprove(cubit),
                                 onSelectHotel: (hotel) => _selectHotel(cubit, hotel),
@@ -942,7 +940,7 @@ class _ChatViewState extends State<_ChatView>
             ),
           const SizedBox(width: Spacing.lg),          // Logo — standalone brand mark, no container
           Image.asset(
-            'assets/images/logo.png',
+            'assets/images/Logo.png',
             width: 38,
             height: 38,
             fit: BoxFit.contain,

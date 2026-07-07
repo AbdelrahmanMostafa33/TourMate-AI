@@ -4,8 +4,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mockito/annotations.dart';
 import 'package:mockito/mockito.dart';
 import 'package:stream_channel/stream_channel.dart';
-import 'package:tourmate/features/chat/data/datasource/chat_ws_service.dart';
-import 'package:tourmate/features/auth/data/datasource/firebase_auth_service.dart';
+import 'package:tourmate/features/chat/data/datasources/chat_ws_service.dart';
+import 'package:tourmate/features/auth/data/datasources/firebase_auth_service.dart';
 
 @GenerateMocks([FirebaseAuthService])
 import 'chat_ws_service_test.mocks.dart';

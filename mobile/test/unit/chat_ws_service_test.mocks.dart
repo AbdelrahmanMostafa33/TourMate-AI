@@ -6,7 +6,7 @@
 import 'dart:async' as _i3;
 
 import 'package:mockito/mockito.dart' as _i1;
-import 'package:tourmate/features/auth/data/datasource/firebase_auth_service.dart'
+import 'package:tourmate/features/auth/data/datasources/firebase_auth_service.dart'
     as _i2;
 
 // ignore_for_file: type=lint

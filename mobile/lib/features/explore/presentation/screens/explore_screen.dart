@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:shimmer/shimmer.dart';
@@ -9,7 +9,7 @@ import '../../../../app/app_theme.dart';
 import '../../../../core/network/service_locator.dart';
 import '../../../../core/theme/design_tokens.dart';
 import '../../../../core/widgets/premium_widgets.dart';
-import '../../data/repository/explore_repository.dart';
+import '../../data/repositories/explore_repository.dart';
 import '../../data/models/place_model.dart';
 import '../../logic/explore_cubit.dart';
 import '../../logic/explore_state.dart';

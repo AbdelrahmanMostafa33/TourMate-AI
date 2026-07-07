@@ -1,6 +1,6 @@
 import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/errors/api_result.dart';
-import '../data/repository/places_repository.dart';
+import '../data/repositories/places_repository.dart';
 import 'place_detail_state.dart';
 
 class PlaceDetailCubit extends Cubit<PlaceDetailState> {

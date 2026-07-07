@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -11,7 +11,7 @@ import '../../../../core/widgets/app_snackbar.dart';
 import '../../../../core/widgets/premium_widgets.dart';
 import '../../../../features/explore/data/models/place_model.dart';
 import '../../data/models/review_model.dart';
-import '../../data/repository/places_repository.dart';
+import '../../data/repositories/places_repository.dart';
 import '../../logic/place_detail_cubit.dart';
 import '../../logic/place_detail_state.dart';
 import '../../logic/reviews_cubit.dart';

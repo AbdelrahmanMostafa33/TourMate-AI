@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../core/theme/design_tokens.dart';
 
@@ -503,14 +503,6 @@ ThemeData buildTourMateTheme() {
     ),
     scaffoldBackgroundColor: tm.nearWhite,
     extensions: [tm],
-
-    // ──── Page Transitions ────────────────────────────────
-    pageTransitionsTheme: const PageTransitionsTheme(
-      builders: {
-        TargetPlatform.android: CupertinoPageTransitionsBuilder(),
-        TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
-      },
-    ),
 
     // ──── Text Theme ─────────────────────────────────────
     textTheme: TextTheme(

@@ -1,12 +1,12 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import '../../../../app/app_theme.dart';
 import '../../../../core/theme/design_tokens.dart';
 import '../../../../core/network/service_locator.dart';
-import '../../../bookings/data/repository/booking_repository.dart';
-import '../../data/datasource/payment_service.dart';
+import '../../../bookings/data/repositories/booking_repository.dart';
+import '../../data/datasources/payment_service.dart';
 import '../../logic/booking_payment_cubit.dart';
 
 /// Full-screen page for processing a booking payment via Stripe Payment Sheet.

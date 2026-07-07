@@ -5,7 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:stream_channel/stream_channel.dart';
 import 'package:web_socket_channel/io.dart';
 import '../../../../core/network/api_config.dart';
-import '../../../auth/data/datasource/firebase_auth_service.dart';
+import '../../../auth/data/datasources/firebase_auth_service.dart';
 
 /// Connection state for the WebSocket.
 enum WsConnectionState {
@@ -52,10 +52,28 @@ class ChatWebSocketService {
   /// `_wsSubscription` (for error/completion detection) AND the cubit's
   /// listener can coexist without a "Stream has already been listened to"
   /// error.
-  final _messageController = StreamController<dynamic>.broadcast();
+  ///
+  /// Replaced on connection loss so that events buffered in the old
+  /// controller are discarded and never relayed to the cubit.
+  StreamController<dynamic> _messageController =
+      StreamController<dynamic>.broadcast();
+
+  /// Monotonically increasing counter that increments each time an automatic
+  /// reconnection is initiated.  The cubit uses this to detect that a new
+  /// WebSocket connection has been established and to reset its
+  /// assembler/message state so segments from a dropped turn don't mix with
+  /// the new turn.
+  int _reconnectToken = 0;
+  int get reconnectToken => _reconnectToken;
+
+  /// Stream that emits the new [reconnectToken] each time a reconnection is
+  /// initiated.  Broadcast so multiple listeners (e.g. the cubit) can subscribe.
+  final _reconnectTokenController = StreamController<int>.broadcast();
+  Stream<int> get reconnectTokenStream => _reconnectTokenController.stream;
 
   /// Current reconnect attempt (resets on successful connect or manual disconnect).
   int _reconnectAttempt = 0;
+  int _connectionEpoch = 0;
   final int _maxReconnectAttempts;
   final Duration _initialBackoff;
   final Duration _maxBackoff;
@@ -70,31 +88,26 @@ class ChatWebSocketService {
   /// Optional factory for creating WebSocket channels (injectable for testing).
   final StreamChannel<dynamic> Function(String url)? _channelFactory;
 
-  // ── Heartbeat / Stale Connection Detection ─────────────────────────────
+  // The WebSocket implementation sends protocol-level ping frames. The
+  // server can answer these while its application handler is busy generating
+  // an AI response, unlike JSON heartbeat messages handled by receive_json().
+  static const Duration _pingInterval = Duration(seconds: 30);
 
-  /// Periodic timer that sends `{"type": "ping"}` to the server.
-  Timer? _heartbeatTimer;
-
-  /// Timer that triggers reconnection if no data (including pong) is received
-  /// within the stale threshold.
-  Timer? _staleTimer;
-
-  /// Interval between heartbeat ping messages.
-  static const Duration _heartbeatInterval = Duration(seconds: 30);
-
-  /// Maximum idle time before the connection is considered stale.
-  /// Set to 1.5x the heartbeat interval to tolerate a missed response.
-  static const Duration _staleThreshold = Duration(seconds: 45);
-
+  // Keep the constructor's public parameter names separate from private state.
   ChatWebSocketService(
     this._authService, {
     StreamChannel<dynamic> Function(String url)? channelFactory,
     int maxReconnectAttempts = 6,
     Duration initialBackoff = const Duration(seconds: 1),
     Duration maxBackoff = const Duration(seconds: 30),
-  })  : _channelFactory = channelFactory,
+  })  :
+        // ignore: prefer_initializing_formals
+        _channelFactory = channelFactory,
+        // ignore: prefer_initializing_formals
         _maxReconnectAttempts = maxReconnectAttempts,
+        // ignore: prefer_initializing_formals
         _initialBackoff = initialBackoff,
+        // ignore: prefer_initializing_formals
         _maxBackoff = maxBackoff;
 
   /// Stream of incoming WebSocket messages.
@@ -152,8 +165,8 @@ class ChatWebSocketService {
   /// Explicitly disconnect. Disables automatic reconnection.
   void disconnect() {
     _userDisconnected = true;
+    _connectionEpoch++;
     _cancelReconnect();
-    _cancelHeartbeat();
     _cleanup();
     _setState(WsConnectionState.disconnected);
   }
@@ -161,8 +174,8 @@ class ChatWebSocketService {
   /// Dispose all resources.
   void dispose() {
     _userDisconnected = true;
+    _connectionEpoch++;
     _cancelReconnect();
-    _cancelHeartbeat();
     _cleanup();
     if (!_stateController.isClosed) {
       _stateController.add(WsConnectionState.disconnected);
@@ -170,6 +183,9 @@ class ChatWebSocketService {
     }
     if (!_messageController.isClosed) {
       _messageController.close();
+    }
+    if (!_reconnectTokenController.isClosed) {
+      _reconnectTokenController.close();
     }
     _state = WsConnectionState.disconnected;
   }
@@ -183,10 +199,12 @@ class ChatWebSocketService {
       return;
     }
 
+    final connectionEpoch = ++_connectionEpoch;
     _setState(WsConnectionState.connecting);
 
     try {
       final token = await _authService.getToken();
+      if (_userDisconnected || connectionEpoch != _connectionEpoch) return;
       final url = _buildUrl(token);
       debugPrint('[WS] _connect: url=${url.split('?').first}… (token=${token != null ? 'present' : 'null'})');
 
@@ -200,27 +218,36 @@ class ChatWebSocketService {
         // errors to the zone as unhandled exceptions even when the stream's
         // onError catches them.
         final ws = await WebSocket.connect(url);
+        if (_userDisconnected || connectionEpoch != _connectionEpoch) {
+          await ws.close();
+          return;
+        }
+        ws.pingInterval = _pingInterval;
         _channel = IOWebSocketChannel(ws) as StreamChannel<dynamic>;
       }
+      if (_userDisconnected || connectionEpoch != _connectionEpoch) {
+        _channel?.sink.close();
+        _channel = null;
+        return;
+      }
 
-      // Listen for connection close to trigger reconnection,
-      // and relay data messages through the broadcast controller.
-      // Also track the last received message timestamp for stale detection.
+      // Listen for connection close to trigger reconnection and relay data
+      // messages through the broadcast controller.
       _wsSubscription?.cancel();
       _wsSubscription = _channel!.stream.listen(
         (data) {
-          // Reset stale timer on any received data (including pong)
-          _resetStaleTimer();
           // Relay all messages to the broadcast controller for the cubit.
           if (!_messageController.isClosed) {
             _messageController.add(data);
           }
         },
         onError: (e) {
+          if (connectionEpoch != _connectionEpoch) return;
           debugPrint('[WS] _connect: stream onError: $e');
           _onConnectionLost();
         },
         onDone: () {
+          if (connectionEpoch != _connectionEpoch) return;
           debugPrint('[WS] _connect: stream onDone (connection closed)');
           _onConnectionLost();
         },
@@ -228,9 +255,9 @@ class ChatWebSocketService {
 
       _reconnectAttempt = 0;
       _setState(WsConnectionState.connected);
-      _startHeartbeat();
       debugPrint('[WS] _connect: connected OK');
     } catch (e) {
+      if (_userDisconnected || connectionEpoch != _connectionEpoch) return;
       debugPrint('[WS] _connect: exception: $e');
       _onConnectionLost();
     }
@@ -254,9 +281,34 @@ class ChatWebSocketService {
     // If the user explicitly disconnected, don't auto-reconnect.
     if (_userDisconnected) return;
 
-    _cancelHeartbeat();
+    // Invalidate callbacks from this channel before closing it. A channel can
+    // report both an error and completion for one failure; only the first
+    // callback should schedule a reconnect.
+    _connectionEpoch++;
+
+    // Drop any events still buffered in the message relay so they are not
+    // delivered to the cubit on the now-stale old connection.
+    _resetMessageRelay();
+
+    // Signal that a new connection attempt is starting so the cubit can
+    // reset its assembler/message state before the new turn begins.
+    _reconnectToken++;
+    if (!_reconnectTokenController.isClosed) {
+      _reconnectTokenController.add(_reconnectToken);
+    }
+
     _cleanup();
     _scheduleReconnect();
+  }
+
+  /// Drop the current message relay controller and replace it with a fresh
+  /// one.  Any events buffered in the old controller are discarded, so they
+  /// cannot be relayed to the cubit after the connection has been lost.
+  void _resetMessageRelay() {
+    if (!_messageController.isClosed) {
+      _messageController.close();
+    }
+    _messageController = StreamController<dynamic>.broadcast();
   }
 
   void _scheduleReconnect() {
@@ -287,61 +339,10 @@ class ChatWebSocketService {
   }
 
   void _cleanup() {
-    _cancelHeartbeat();
     _wsSubscription?.cancel();
     _wsSubscription = null;
     _channel?.sink.close();
     _channel = null;
-  }
-
-  // ── Heartbeat ────────────────────────────────────────────────────────
-
-  /// Start the heartbeat ping timer and the stale connection watcher.
-  void _startHeartbeat() {
-    _cancelHeartbeat();
-
-    // Send a ping every 30 seconds to keep the connection alive and
-    // detect silent drops (NAT timeouts, proxy disconnects, etc.).
-    _heartbeatTimer = Timer.periodic(_heartbeatInterval, (_) {
-      if (_state != WsConnectionState.connected) {
-        _cancelHeartbeat();
-        return;
-      }
-      _sendHeartbeatPing();
-    });
-
-    // Start the stale timer with the initial threshold.
-    _resetStaleTimer();
-  }
-
-  /// Send a heartbeat ping to the server.
-  void _sendHeartbeatPing() {
-    try {
-      _channel?.sink.add(jsonEncode({'type': 'ping'}));
-      debugPrint('[WS] Heartbeat ping sent');
-    } catch (e) {
-      debugPrint('[WS] Heartbeat ping failed: $e');
-    }
-  }
-
-  /// Reset the stale connection timer. Called on every received message.
-  /// If no message arrives within [_staleThreshold], the connection is
-  /// considered dead and we trigger reconnection.
-  void _resetStaleTimer() {
-    _staleTimer?.cancel();
-    _staleTimer = Timer(_staleThreshold, () {
-      debugPrint('[WS] No data received for ${_staleThreshold.inSeconds}s — connection may be stale, triggering reconnect');
-      if (_userDisconnected) return;
-      _onConnectionLost();
-    });
-  }
-
-  /// Cancel both heartbeat and stale timers.
-  void _cancelHeartbeat() {
-    _heartbeatTimer?.cancel();
-    _heartbeatTimer = null;
-    _staleTimer?.cancel();
-    _staleTimer = null;
   }
 
   void _setState(WsConnectionState newState) {

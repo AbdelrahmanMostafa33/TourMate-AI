@@ -11,6 +11,7 @@ windows/
 # Build artifacts
 build/
 .dart_tool/
+.pub-cache/
 # Flutter and Dart generated files
 .flutter-plugins
 .flutter-plugins-dependencies

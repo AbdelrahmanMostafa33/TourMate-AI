@@ -3,7 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/errors/api_result.dart';
 import '../data/models/place_model.dart';
-import '../data/repository/explore_repository.dart';
+import '../data/repositories/explore_repository.dart';
 import 'explore_state.dart';
 
 class ExploreCubit extends Cubit<ExploreState> {
@@ -23,16 +23,6 @@ class ExploreCubit extends Cubit<ExploreState> {
   static const _maxRecentSearches = 10;
 
   ExploreCubit(this._repo) : super(const ExploreState.initial());
-
-  @override
-  void onChange(Change<ExploreState> change) {
-    super.onChange(change);
-  }
-
-  @override
-  Future<void> close() {
-    return super.close();
-  }
 
   /// All available cities from the filters endpoint.
   List<String> get availableCities => _availableCities;

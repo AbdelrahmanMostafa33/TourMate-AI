@@ -257,7 +257,7 @@ String toString() {
 
 
 class _Loaded implements ExploreState {
-  const _Loaded({required final  List<PlaceModel> places, required this.total, required this.isLoadingMore, this.isLoadingResults = false, this.selectedCity, this.selectedCategory, final  Set<String> savedPlaceIds = const <String>{}}): _places = places,_savedPlaceIds = savedPlaceIds;
+  const _Loaded({required  List<PlaceModel> places, required this.total, required this.isLoadingMore, this.isLoadingResults = false, this.selectedCity, this.selectedCategory,  Set<String> savedPlaceIds = const <String>{}}): _places = places,_savedPlaceIds = savedPlaceIds;
   
 
  final  List<PlaceModel> _places;

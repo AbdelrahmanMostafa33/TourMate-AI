@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../logic/chat_segment.dart';
 import '../presentation/widgets/itinerary_card.dart' show ItineraryCard;
 import '../presentation/widgets/booking_card.dart' show BookingCard;

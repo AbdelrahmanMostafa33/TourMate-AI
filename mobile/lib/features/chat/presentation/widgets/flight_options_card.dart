@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../../../app/app_theme.dart';
 import '../../../../core/theme/design_tokens.dart';
@@ -296,39 +296,55 @@ class _FlightOfferCard extends StatelessWidget {
                       final rFlight = (seg['flight_number'] ?? '').toString();
                       final rAirline = (seg['airline_code'] ?? '').toString();
                       final rDuration = (seg['duration'] ?? '').toString();
+                      final returnFlightLabel = [
+                        rAirline,
+                        if (rFlight.isNotEmpty) 'Flight $rFlight',
+                      ].where((part) => part.isNotEmpty).join(' · ');
                       return Padding(
                         padding: const EdgeInsets.only(bottom: Spacing.sm),
-                        child: Row(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            Expanded(
-                              child: _timeStation(tm,
-                                time: rDepTime,
-                                iata: rOrigin,
-                                label: 'Departure',
-                                alignLeft: true,
-                              ),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: _timeStation(tm,
+                                    time: rDepTime,
+                                    iata: rOrigin,
+                                    label: 'Departure',
+                                    alignLeft: true,
+                                  ),
+                                ),
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: Spacing.md),
+                                  child: Column(
+                                    children: [
+                                      Icon(Icons.flight_rounded, size: 14, color: tm.sapphire.withValues(alpha: 0.7)),
+                                      if (rDuration.isNotEmpty && rDuration != 'PT')
+                                        Text(
+                                          rDuration.replaceAll('PT', '').replaceAll('H', 'h ').replaceAll('M', 'm'),
+                                          style: GoogleFonts.inter(fontSize: 10, color: tm.textTertiary),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                Expanded(
+                                  child: _timeStation(tm,
+                                    time: rArrTime,
+                                    iata: rDest,
+                                    label: 'Arrival',
+                                    alignLeft: false,
+                                  ),
+                                ),
+                              ],
                             ),
-                            Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: Spacing.md),
-                              child: Column(
-                                children: [
-                                  Icon(Icons.flight_rounded, size: 14, color: tm.sapphire.withValues(alpha: 0.7)),
-                                  if (rDuration.isNotEmpty && rDuration != 'PT')
-                                    Text(
-                                      rDuration.replaceAll('PT', '').replaceAll('H', 'h ').replaceAll('M', 'm'),
-                                      style: GoogleFonts.inter(fontSize: 10, color: tm.textTertiary),
-                                    ),
-                                ],
+                            if (returnFlightLabel.isNotEmpty) ...[
+                              const SizedBox(height: Spacing.xs),
+                              Text(
+                                returnFlightLabel,
+                                style: GoogleFonts.inter(fontSize: 10, color: tm.textTertiary),
                               ),
-                            ),
-                            Expanded(
-                              child: _timeStation(tm,
-                                time: rArrTime,
-                                iata: rDest,
-                                label: 'Arrival',
-                                alignLeft: false,
-                              ),
-                            ),
+                            ],
                           ],
                         ),
                       );

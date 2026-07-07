@@ -257,7 +257,7 @@ String toString() {
 
 
 class _Connected implements ChatState {
-  const _Connected({required final  List<ChatMessage> messages, required this.isTyping, this.refreshToken = 0, this.isReconnecting = false}): _messages = messages;
+  const _Connected({required  List<ChatMessage> messages, required this.isTyping, this.refreshToken = 0, this.isReconnecting = false}): _messages = messages;
   
 
  final  List<ChatMessage> _messages;

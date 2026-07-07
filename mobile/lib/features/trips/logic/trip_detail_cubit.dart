@@ -1,6 +1,6 @@
 import 'dart:developer' as dev;
 import 'package:flutter_bloc/flutter_bloc.dart';
-import '../../../../core/network/api_services.dart';
+import '../../../core/network/api_services.dart';
 import '../../bookings/data/models/booking_models.dart';
 import '../data/models/trip_profile_data.dart';
 import 'trip_detail_state.dart';

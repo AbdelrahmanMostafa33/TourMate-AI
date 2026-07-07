@@ -1,7 +1,7 @@
 import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../core/errors/api_result.dart';
 import '../data/models/create_trip_request.dart';
-import '../data/repository/trips_repository.dart';
+import '../data/repositories/trips_repository.dart';
 import 'trips_state.dart';
 
 class TripsCubit extends Cubit<TripsState> {

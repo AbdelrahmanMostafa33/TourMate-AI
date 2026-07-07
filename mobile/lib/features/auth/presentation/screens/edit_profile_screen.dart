@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../../../core/network/service_locator.dart';
@@ -7,7 +7,7 @@ import '../../../../core/theme/design_tokens.dart';
 import '../../../../core/widgets/app_snackbar.dart';
 import '../../../../app/app_theme.dart';
 import '../../data/models/user_response.dart';
-import '../../data/repository/profile_repository.dart';
+import '../../data/repositories/profile_repository.dart';
 import '../../logic/profile_cubit.dart';
 import '../../logic/profile_state.dart';
 

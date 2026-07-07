@@ -2,7 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../../../../core/errors/api_result.dart';
 import '../../../../core/network/api_services.dart';
-import '../datasource/chat_ws_service.dart';
+import '../datasources/chat_ws_service.dart';
 import '../models/chat_history_message.dart';
 import '../../../trips/data/models/trip_detail_model.dart';
 
@@ -16,6 +16,12 @@ class ChatRepository {
 
   /// Stream of WebSocket connection state changes (connected, reconnecting, etc.).
   Stream<WsConnectionState> get connectionStateStream => _ws.stateStream;
+
+  /// Stream that emits a new token each time the WebSocket reconnects.
+  Stream<int> get reconnectTokenStream => _ws.reconnectTokenStream;
+
+  /// Monotonically increasing reconnect counter.
+  int get reconnectToken => _ws.reconnectToken;
 
   /// Current WebSocket connection state.
   WsConnectionState get connectionState => _ws.state;
