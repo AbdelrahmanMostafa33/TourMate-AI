@@ -161,9 +161,11 @@ async def test_day_count_retry_rebuilds_full_prompt():
     simulated_llm = SimulatedPlannerLLM()
 
     with patch("ai_engine.agents.planning_agent.invoke_with_fallback", new=AsyncMock()) as mock_invoke:
-        # Make the async mock return from our simulated LLM
-        mock_invoke.side_effect = lambda role, messages, **kwargs: simulated_llm.ainvoke(messages)
-        
+        async def invoke_simulated_llm(role, messages, **kwargs):
+            return await simulated_llm.ainvoke(messages)
+
+        mock_invoke.side_effect = invoke_simulated_llm
+
         result = await run_planning_agent(state)
 
     # ── Verify the pipeline eventually succeeded ─────────────────────────

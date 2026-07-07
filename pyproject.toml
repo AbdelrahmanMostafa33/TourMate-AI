@@ -6,7 +6,7 @@ dependencies = [
     # === Backend ===
     "fastapi",
     "uvicorn",
-    "sqlalchemy",
+    "sqlalchemy[asyncio]",
     "asyncpg",
     "alembic",
     "pydantic",
@@ -27,6 +27,7 @@ dependencies = [
     "langchain-groq",
     "langchain-google-genai",
     "Pillow",
+    "numpy",
 ]
 
 [project.optional-dependencies]

@@ -1,6 +1,6 @@
 fastapi
 uvicorn
-sqlalchemy
+sqlalchemy[asyncio]
 asyncpg
 psycopg2-binary
 python-dotenv
@@ -9,6 +9,7 @@ firebase-admin
 
 langchain-groq
 langchain-core
+numpy
 pydantic-settings
 python-dotenv
 langgraph
