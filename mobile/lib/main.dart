@@ -18,14 +18,15 @@ void main() async {
 
   await setupLocator();
 
-  // ── Initialize Stripe with publishable key ────────────────────────────
-  // The publishable key is safe to include in the app; the secret key
-  // stays server-side.  In production, load this from environment config.
-  Stripe.publishableKey = const String.fromEnvironment(
+  // The mobile app only receives Stripe's publishable key. Keep the secret
+  // key in backend/.env and pass this key at build/run time with --dart-define.
+  const stripePublishableKey = String.fromEnvironment(
     'STRIPE_PUBLISHABLE_KEY',
-    defaultValue: 'pk_test_51Sug26AirNZX1E8p5g6fVMcFYxsTSu77v2GNSQ4fzcPwtIBdMFxdEqKAqYAsdD9ZSUFfWz65buMkngDCoCqQmlVC008tqZjMVo',
   );
-  await Stripe.instance.applySettings();
+  if (stripePublishableKey.isNotEmpty) {
+    Stripe.publishableKey = stripePublishableKey;
+    await Stripe.instance.applySettings();
+  }
 
   runApp(const MyApp());
 }

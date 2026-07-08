@@ -41,8 +41,18 @@ dart run build_runner build --delete-conflicting-outputs
 
 # Configure Firebase (place google-services.json in android/app/)
 # Run the app
-flutter run
+flutter run --dart-define=STRIPE_PUBLISHABLE_KEY=pk_test_your_publishable_key
 ```
+
+For Stripe test payments, set your Stripe **secret** key in `backend/.env`:
+
+```dotenv
+STRIPE_SECRET_KEY=sk_test_your_secret_key
+```
+
+Restart the backend after changing its `.env`. The `STRIPE_PUBLISHABLE_KEY`
+value passed to Flutter is separate and can be shared with the mobile app; do
+not put the secret key in Dart code or pass it to Flutter.
 
 ## Project Structure
 

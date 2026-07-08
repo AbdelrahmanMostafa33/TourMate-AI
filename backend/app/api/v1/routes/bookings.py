@@ -278,12 +278,15 @@ async def combined_initiate_booking(
     )
 
     from app.core.config import settings
-    if not settings.STRIPE_SECRET_KEY:
+    stripe_secret_key = settings.STRIPE_SECRET_KEY.strip()
+    if not stripe_secret_key or stripe_secret_key.startswith("pk_"):
         raise HTTPException(
             status_code=503,
             detail=(
-                "Payment processing is not configured. Set STRIPE_SECRET_KEY "
-                "in backend/.env and restart the backend."
+                "Stripe payment processing is not configured correctly. Set "
+                "STRIPE_SECRET_KEY to a Stripe secret key (sk_test_... for "
+                "testing) in backend/.env, then restart the backend. Do not "
+                "use a publishable pk_ key here."
             ),
         )
 
@@ -351,7 +354,7 @@ async def combined_initiate_booking(
 
     import stripe
     from app.core.config import settings
-    stripe.api_key = settings.STRIPE_SECRET_KEY
+    stripe.api_key = stripe_secret_key
     stripe.api_version = "2026-06-24.dahlia"
 
     metadata: dict[str, str] = {
